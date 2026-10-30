@@ -1,0 +1,188 @@
+/*
+ * ============================================================================
+ *  PinguOS - Overlay de pantalla DSI 4.3" IPS 800x480 para Radxa ROCK 3C
+ * ============================================================================
+ *
+ *  ROCK 3C -> conector MIPI DSI (FPC compatible Raspberry Pi, 15 pines)
+ *          -> panel DSI 4.3" 800x480 con puente TC358762 + MCU de backlight
+ *
+ *  Este overlay es el equivalente en fuentes (y validado con fdtoverlay) del
+ *  overlay de fábrica del ROCK 3C "rock-3c-raspberrypi-7inch-touchscreen",
+ *  que es el que funciona con los paneles DSI 800x480 de interfaz Raspberry Pi
+ *  (oficial de 7" y sus clones 4.3"/5"):
+ *
+ *    - Bus MIPI DSI del conector: &dsi1 (dsi@fe070000)  <- NO &dsi
+ *    - Puente DSI->DPI: "raspits,tc358762" (CONFIG_DRM_PANEL_RASPITS_TC358762=y)
+ *    - Panel 800x480 + táctil: driver "raspberrypi-touchscreen" +
+ *      "rockpi_mcu" por I2C (&i2c3, pinctrl i2c3m1) -> MCU 0x45 (backlight)
+ *      y táctil FT5406 0x38
+ *    - El modo de vídeo (800x480) lo aporta el driver del panel: no hace
+ *      falta declarar display-timings aquí.
+ *    - HDMI queda deshabilitado (DSI1 y HDMI comparten la ruta de vídeo).
+ *
+ *  COMPILAR Y PROBAR (en la propia placa):
+ *      dtc -@ -I dts -O dtb -o rock-3c-dsi-43-800x480.dtbo \
+ *          rock-3c-dsi-43-800x480.dts
+ *      # validar antes de tocar el arranque:
+ *      fdtoverlay -i /usr/lib/linux-image-$(uname -r)/rockchip/rk3566-rock-3c.dtb \
+ *                 -o /tmp/test.dtb rock-3c-dsi-43-800x480.dtbo   # RC=0 = OK
+ *
+ *  ACTIVAR (convención de Radxa: solo los .dtbo en /boot/dtbo se aplican):
+ *      sudo cp rock-3c-dsi-43-800x480.dtbo /boot/dtbo/
+ *      sudo u-boot-update
+ *      sudo reboot
+ *  DESACTIVAR:
+ *      sudo mv /boot/dtbo/rock-3c-dsi-43-800x480.dtbo{,.disabled}
+ *      sudo u-boot-update && sudo reboot
+ * ============================================================================
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    metadata {
+        title = "Enable PinguOS 4.3-inch 800x480 DSI display";
+        compatible = "radxa,rock-3c";
+        category = "display";
+        /* no se puede combinar con estos bloques del árbol base */
+        exclusive = "video_phy1", "i2c3";
+        description = "Enable 4.3-inch DSI display (800x480, TC358762 + touch).";
+    };
+
+    fragment@0 {
+        target-path = "/";
+
+        __overlay__ {
+            /* alimentación de la pantalla (GPIO0_C7) */
+            vcc_mipi: vcc-mipi {
+                status = "okay";
+                compatible = "regulator-fixed";
+                regulator-name = "vcc_mipi";
+                regulator-boot-on;
+                regulator-min-microvolt = <3300000>;
+                regulator-max-microvolt = <3300000>;
+                enable-active-high;
+                regulator-always-on;
+                gpio = <&gpio0 23 0>;   /* RK_PC7, activo en alto */
+            };
+        };
+    };
+
+    fragment@1 {
+        target = <&dsi1>;
+
+        __overlay__ {
+            status = "okay";
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            /* puente TC358762 = "panel" DSI del conector */
+            dsi_panel: dsi-panel@0 {
+                compatible = "raspits,tc358762";
+                reg = <0>;
+                status = "okay";
+
+                ports {
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    port@0 {
+                        reg = <0>;
+
+                        panel_in_dsi1: endpoint {
+                            remote-endpoint = <&dsi1_out_panel>;
+                        };
+                    };
+                };
+            };
+
+            ports {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                port@1 {
+                    reg = <1>;
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    dsi1_out_panel: endpoint@0 {
+                        reg = <0>;
+                        remote-endpoint = <&panel_in_dsi1>;
+                    };
+                };
+            };
+        };
+    };
+
+    fragment@2 {
+        target = <&i2c3>;
+
+        __overlay__ {
+            status = "okay";
+            pinctrl-0 = <&i2c3m1_xfer>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            /* táctil capacitivo FT5406 */
+            rockpi_ft5406: rockpi_ft5406@38 {
+                compatible = "rockpi_ft5406";
+                reg = <0x38>;
+            };
+
+            /* táctil alternativo (paneles con ICN8505) */
+            chipone_icn8952: chipone_icn8952@30 {
+                compatible = "chipone_icn8505";
+                reg = <0x30>;
+            };
+
+            /* MCU: backlight y control del panel */
+            rockpi_mcu: rockpi-mcu@45 {
+                compatible = "rockpi_mcu";
+                reg = <0x45>;
+            };
+        };
+    };
+
+    /* ruta de vídeo: VP0 -> DSI1 y su PHY */
+    fragment@3 {
+        target = <&dsi1_in_vp0>;
+
+        __overlay__ {
+            status = "okay";
+        };
+    };
+
+    fragment@4 {
+        target = <&route_dsi1>;
+
+        __overlay__ {
+            status = "okay";
+            connect = <&vp0_out_dsi1>;
+        };
+    };
+
+    fragment@5 {
+        target = <&hdmi>;
+
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+
+    fragment@6 {
+        target = <&hdmi_in_vp0>;
+
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+
+    fragment@7 {
+        target = <&video_phy1>;
+
+        __overlay__ {
+            status = "okay";
+        };
+    };
+};

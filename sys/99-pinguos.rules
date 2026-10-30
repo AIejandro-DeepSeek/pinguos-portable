@@ -1,0 +1,33 @@
+# ============================================================================
+#  PinguOS Portable - Reglas udev para hot-plug de sensores/dispositivos
+# ============================================================================
+#  Cuando un dispositivo USB/serial se conecta o desconecta, se lanza el
+#  escaneo del gestor de drivers de PinguOS (que notifica al usuario).
+#
+#  INSTALAR:
+#     sudo cp sys/99-pinguos.rules /etc/udev/rules.d/
+#     sudo udevadm control --reload-rules
+#
+#  USO: el driver manager de PinguOS (po_drivers_scan) lee /sys y /dev;
+#  estas reglas solo lo "despiertan" para reaccionar al instante.
+# ============================================================================
+
+# Dispositivos USB conectados/desconectados -> notificar a PinguOS
+SUBSYSTEM=="usb", ACTION=="add",    RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+SUBSYSTEM=="usb", ACTION=="remove", RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+
+# Sensores I2C (típico: MLX90614, MAX17043...)
+SUBSYSTEM=="i2c", ACTION=="add",    RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+SUBSYSTEM=="i2c", ACTION=="remove", RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+
+# Módulos serie/USB (módulo 4G A7670SA, adaptadores serial...)
+KERNEL=="ttyUSB*", ACTION=="add",    RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+KERNEL=="ttyUSB*", ACTION=="remove", RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+
+# Microfono I2S / drivers de audio
+KERNEL=="i2s*", ACTION=="add", RUN+="/bin/systemctl --no-block kill -s SIGUSR1 pinguos.service"
+
+# Acceso de PinguOS a los dispositivos que necesite
+KERNEL=="dri/card*", GROUP="video", MODE="0660"
+KERNEL=="fb*",       GROUP="video", MODE="0660"
+SUBSYSTEM=="backlight", GROUP="video", MODE="0664"

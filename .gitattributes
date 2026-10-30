@@ -1,0 +1,7 @@
+# Forzar finales de línea LF en todo (los scripts corren en Linux)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.bin binary
+*.dtb binary
+*.dtbo binary

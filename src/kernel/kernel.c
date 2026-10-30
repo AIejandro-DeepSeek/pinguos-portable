@@ -1,0 +1,254 @@
+/*
+ * ============================================================================
+ *  PinguOS Portable - Núcleo del kernel
+ * ============================================================================
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sched.h>
+#include <pthread.h>
+#include <sys/reboot.h>
+#include <sys/time.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
+#include "pinguos.h"
+#include "kernel.h"
+
+/* estado global del kernel */
+static po_kernel_t g_kernel;
+
+uint64_t po_kernel_uptime_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
+/* ---------------------------------------------------------------------------
+ *  Utilidades de tiempo
+ * ------------------------------------------------------------------------- */
+void po_sleep_ms(uint32_t ms)
+{
+    struct timespec ts;
+    ts.tv_sec  = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+}
+
+double po_now_sec(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (double)tv.tv_sec + (double)tv.tv_usec / 1e6;
+}
+
+/* ---------------------------------------------------------------------------
+ *  Prioridades Linux
+ *  El kernel corre en SCHED_FIFO (alta), servicios en SCHED_RR (media),
+ *  y las apps en SCHED_RR baja. Si no hay root, cae suavemente.
+ * ------------------------------------------------------------------------- */
+static int set_priority(int policy, int prio)
+{
+    struct sched_param sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = prio;
+    if (sched_setscheduler(0, policy, &sp) != 0) {
+        if (policy == SCHED_FIFO) {
+            sp.sched_priority = 60;
+            if (sched_setscheduler(0, SCHED_RR, &sp) != 0)
+                return -1;   /* sin privilegios: se sigue con prioridad normal */
+        }
+    }
+    return 0;
+}
+
+int po_kernel_set_priority_app(void)     { return set_priority(SCHED_RR, PO_PRIO_APP); }
+int po_kernel_set_priority_service(void) { return set_priority(SCHED_RR, PO_PRIO_SERVICE); }
+int po_kernel_set_priority_kernel(void)  { return set_priority(SCHED_FIFO, PO_PRIO_KERNEL); }
+
+/* ---------------------------------------------------------------------------
+ *  Apagado / reinicio (usamos systemctl: orquesta todo Linux de forma robusta)
+ * ------------------------------------------------------------------------- */
+static int run_cmd_silent(const char *cmd)
+{
+    int rc = system(cmd);
+    if (rc == -1) return -1;
+    if (WIFEXITED(rc)) return WEXITSTATUS(rc);
+    return -1;
+}
+
+void po_kernel_shutdown(const char *reason)
+{
+    po_log(PO_LOG_ERROR, PO_ERR_III_KERNEL_PANIC, "Apagado del kernel: %s",
+           reason ? reason : "sin razón");
+    po_degrade_escalate(PO_ERR_III_KERNEL_PANIC);
+    po_sleep_ms(200);
+    g_kernel.running = false;
+    _exit(0);
+}
+
+int po_kernel_reboot(uint32_t delay_sec)
+{
+    po_log(PO_LOG_INFO, 0, "Reinicio programado en %u s", delay_sec);
+    po_sleep_ms(delay_sec * 1000u);
+    return run_cmd_silent("systemctl reboot");
+}
+
+int po_kernel_poweroff(uint32_t delay_sec)
+{
+    po_log(PO_LOG_INFO, 0, "Apagado programado en %u s", delay_sec);
+    po_sleep_ms(delay_sec * 1000u);
+    return run_cmd_silent("systemctl poweroff");
+}
+
+/* ---------------------------------------------------------------------------
+ *  Inicialización de módulos del kernel
+ *  Cada módulo se inicializa con control de errores: si algo no crítico
+ *  falla, se registra el error y se degrada en lugar de abortar.
+ * ------------------------------------------------------------------------- */
+static int init_nvs_log(void)
+{
+    mkdir(PO_VAR_DIR, 0755);
+    mkdir(PO_RUN_DIR, 0755);
+
+    if (po_nvs_init() != PO_OK)
+        return -1;
+    if (po_log_init() != PO_OK)
+        return -1;
+    return 0;
+}
+
+int po_kernel_init(po_kernel_t *k)
+{
+    memset(k, 0, sizeof(*k));
+    k->boot_ts_ms = po_kernel_uptime_ms();
+    k->running    = true;
+    k->initialized = true;
+
+    /* 1. NVS + logger (lo más temprano posible) */
+    if (init_nvs_log() != 0) {
+        fprintf(stderr, "[PinguOS] error crítico: sin NVS/logger\n");
+        return -1;
+    }
+
+    /* 2. Modo de degradación: recuperamos el estado persistido */
+    {
+        int saved_mode = PO_DEGRADE_NORMAL;
+        po_nvs_read(0x0101, &saved_mode, sizeof(saved_mode));
+        if (saved_mode < 1 || saved_mode > PO_DEGRADE_MAX)
+            saved_mode = PO_DEGRADE_NORMAL;
+        po_degrade_set(saved_mode, 0);
+    }
+
+    /* 3. Display: preparar la pantalla (DSI ahora, HDMI si falla) para LVGL */
+    {
+        po_display_t disp;
+        memset(&disp, 0, sizeof(disp));
+        int r = po_display_init(&disp);
+        if (r != PO_OK) {
+            /* sin pantalla: degradar a modo 2 (alertas) una sola vez; no
+             * escalar indefinidamente en cada reinicio */
+            po_degrade_t st;
+            po_degrade_get(&st);
+            if (st.mode < 2)
+                po_degrade_set(2, PO_ERR_II_DISPLAY_LOST);
+            po_log(PO_LOG_WARN, PO_ERR_II_DISPLAY_LOST,
+                   "Display no disponible (rc=%d): modo sin UI", r);
+        } else {
+            /* DEBUG: patrón de barras para confirmar que la pantalla DSI
+             * funciona (panel + backlight). LVGL lo sobrescribirá cuando
+             * arranque la UI. Quitar cuando ya no haga falta. */
+            po_display_test_pattern(&disp);
+        }
+    }
+
+    /* 4. Watchdog */
+    if (po_wdt_init() != PO_OK) {
+        po_log(PO_LOG_ERROR, PO_ERR_III_KERNEL_PANIC,
+               "No se pudo iniciar watchdog");
+    }
+
+    /* 5. Gestor de drivers/sensores */
+    if (po_drivers_init() != PO_OK) {
+        po_log(PO_LOG_WARN, 0, "Gestor de drivers con errores al iniciar");
+    }
+
+    po_log(PO_LOG_INFO, 0, "PinguOS %s iniciado (prioridad kernel=%d)",
+           PO_KERNEL_VERSION, PO_PRIO_KERNEL);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------
+ *  Bucle principal del kernel
+ *  - Sube la prioridad del proceso a ALTA (núcleo)
+ *  - Arranca los servicios internos (monitor RAM, monitor CPU, watchdog)
+ *  - Mantiene un tick periódico de supervisión
+ * ------------------------------------------------------------------------- */
+void po_kernel_run(po_kernel_t *k)
+{
+    if (!k->initialized) {
+        if (po_kernel_init(k) != 0) {
+            /* sin NVS/logger no podemos ni registrar; salimos con código */
+            exit(2);
+        }
+    }
+
+    /* el núcleo en prioridad alta */
+    po_kernel_set_priority_kernel();
+
+    /* arrancar servicios internos */
+    po_mem_start_monitor();
+    po_cpu_start_monitor();
+    po_wdt_start();
+
+    k->running = true;
+    k->last_tick_ms = po_kernel_uptime_ms();
+
+    /* tick de supervisión del kernel */
+    while (k->running) {
+        uint64_t now = po_kernel_uptime_ms();
+        uint64_t elapsed = now - k->last_tick_ms;
+
+        if (elapsed > 5000) {
+            po_log(PO_LOG_WARN, 0, "Tick del kernel retrasado %llu ms",
+                   (unsigned long long)elapsed);
+        }
+        k->last_tick_ms = now;
+        po_sleep_ms(250);
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ *  po_kernel_start: punto de entrada que usa main.c.
+ *  Registra señales propias y ejecuta init + run. Solo retorna cuando se le
+ *  pide apagar (SIGTERM/SIGINT) o ante un fallo irrecuperable de init.
+ * ------------------------------------------------------------------------- */
+static volatile sig_atomic_t g_kernel_stop = 0;
+
+static void kernel_signal_handler(int sig)
+{
+    (void)sig;
+    g_kernel_stop = 1;
+    g_kernel.running = false;
+}
+
+void po_kernel_start(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = kernel_signal_handler;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT,  &sa, NULL);
+
+    if (po_kernel_init(&g_kernel) != 0) {
+        fprintf(stderr, "[PinguOS] fallo irrecuperable en la inicialización\n");
+        return;
+    }
+    po_kernel_run(&g_kernel);
+}

@@ -1,0 +1,6 @@
+# PinguOS - binarios y temporales
+build/
+*.o
+*.dtbo
+*.bak
+nvs.bin

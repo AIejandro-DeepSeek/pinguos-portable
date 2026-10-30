@@ -1,0 +1,34 @@
+[Unit]
+Description=PinguOS Portable - Kernel Base (reemplaza la consola)
+Documentation=https://github.com/pinguos
+# Arranca tras la red y el sistema multiusuario
+After=multi-user.target systemd-user-sessions.service
+Conflicts=getty@tty1.service
+Before=getty@tty1.service
+
+[Service]
+Type=simple
+# El kernel corre en prioridad alta (necesita root para SCHED_FIFO)
+User=root
+ExecStart=/opt/pinguos/bin/pinguos-kernel
+Restart=always
+RestartSec=5
+# Parada ordenada
+TimeoutStopSec=10
+KillSignal=SIGTERM
+# Recursos del kernel
+LimitMEMLOCK=infinity
+# Prioridad base del proceso (nice)
+Nice=-10
+# Arrancar después de que los servicios base estén listos
+RemainAfterExit=no
+
+# Entorno mínimo sin terminal interactiva en la pantalla
+StandardOutput=journal
+StandardError=journal
+TTYPath=/dev/null
+TTYReset=no
+TTYVHangup=no
+
+[Install]
+WantedBy=multi-user.target
