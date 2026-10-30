@@ -19,7 +19,7 @@
 
 #include "pinguos.h"
 #include "kernel.h"
-#include "../../../../OS/Boot/boot.h"
+#include "boot.h"
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
