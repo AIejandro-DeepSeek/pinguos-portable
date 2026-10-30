@@ -6,7 +6,7 @@
 CC       ?= gcc
 PKGCONF  := pkg-config
 CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
-CFLAGS   += -pthread -Iinclude -Isrc
+CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot
 CFLAGS   += $(shell $(PKGCONF) --cflags libdrm 2>/dev/null)
 LDFLAGS  := -pthread -lrt -lm
 LDFLAGS  += $(shell $(PKGCONF) --libs libdrm 2>/dev/null)
@@ -16,6 +16,8 @@ BIN      := build/pinguos-kernel
 SRCS := \
 	src/main.c \
 	src/kernel/kernel.c \
+	../OS/Boot/boot.c \
+	../OS/Boot/splash.c \
 	src/core/memory.c \
 	src/core/cpu.c \
 	src/core/watchdog.c \

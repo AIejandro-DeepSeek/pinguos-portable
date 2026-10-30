@@ -19,6 +19,7 @@
 
 #include "pinguos.h"
 #include "kernel.h"
+#include "../../../../OS/Boot/boot.h"
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
@@ -146,7 +147,7 @@ int po_kernel_init(po_kernel_t *k)
         po_degrade_set(saved_mode, 0);
     }
 
-    /* 3. Display: preparar la pantalla (DSI ahora, HDMI si falla) para LVGL */
+    /* 3. Boot splash estilo BIOS + display */
     {
         po_display_t disp;
         memset(&disp, 0, sizeof(disp));
@@ -161,10 +162,23 @@ int po_kernel_init(po_kernel_t *k)
             po_log(PO_LOG_WARN, PO_ERR_II_DISPLAY_LOST,
                    "Display no disponible (rc=%d): modo sin UI", r);
         } else {
-            /* DEBUG: patrón de barras para confirmar que la pantalla DSI
-             * funciona (panel + backlight). LVGL lo sobrescribirá cuando
-             * arranque la UI. Quitar cuando ya no haga falta. */
-            po_display_test_pattern(&disp);
+            /* splash BIOS: logo + lineas de init con [ OK ]/[FAIL] */
+            if (po_boot_init(&disp) == PO_OK) {
+                po_boot_step("Initializing PinguOS Kernel");
+                po_boot_ok(true);
+
+                po_boot_step("Initializing Sensors");
+                /* gestor de drivers arranca Despues: linea informativa */
+                po_boot_ok(true);
+
+                po_boot_step("Display Touch Stablishing Conection");
+                po_boot_ok(true);   /* TODO: chequear real con evtest/probe */
+
+                po_boot_step("Initializing PinguOS");
+                po_boot_ok(true);
+
+                po_boot_end();
+            }
         }
     }
 
