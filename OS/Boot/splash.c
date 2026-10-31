@@ -87,15 +87,15 @@ static void blit_logo(po_boot_splash_t *sp, int16_t yoff)
     po_display_t *d = sp->disp;
     int16_t y0 = (int16_t)sp->logo_y - sp->logo_scroll;
 
-    for (int y = 0; y < SPLASH_LOGO_H; y++) {
+    for (int y = 0; y < SPLASH_LOGO_HEIGHT; y++) {
         int16_t dy = (int16_t)(y0 + y + yoff);
         if (dy < 0 || dy >= (int16_t)d->height)
             continue;
-        for (int x = 0; x < SPLASH_LOGO_W; x++) {
+        for (int x = 0; x < SPLASH_LOGO_WIDTH; x++) {
             int16_t dx = (int16_t)(sp->logo_x + x);
             if (dx < 0 || dx >= (int16_t)d->width)
                 continue;
-            uint16_t c = splash_logo[y * SPLASH_LOGO_W + x];
+            uint16_t c = splash_logo[y * SPLASH_LOGO_WIDTH + x];
             if (c != SPLASH_BG_COLOR)         /* negro = transparente */
                 put_px(sp, (uint16_t)dx, (uint16_t)dy, c);
         }
@@ -193,7 +193,7 @@ static void splash_render(void)
     blit_logo(sp, 0);
 
     /* 3. linea de CPU, debajo del logo */
-    uint16_t y_cpu = (uint16_t)(sp->logo_y + SPLASH_LOGO_H - sp->logo_scroll + 8);
+    uint16_t y_cpu = (uint16_t)(sp->logo_y + SPLASH_LOGO_HEIGHT - sp->logo_scroll + 8);
     if (y_cpu + SPLASH_FONT_H <= d->height)
         draw_string(sp, g_cpu_line, sp->text_x, y_cpu, SPLASH_FG_COLOR);
 
@@ -236,7 +236,7 @@ int po_boot_splash_start(po_display_t *disp)
 
     memset(&g_splash, 0, sizeof(g_splash));
     g_splash.disp    = disp;
-    g_splash.logo_x  = (uint16_t)((disp->width - SPLASH_LOGO_W) / 2);
+    g_splash.logo_x  = (uint16_t)((disp->width - SPLASH_LOGO_WIDTH) / 2);
     g_splash.logo_y  = 12;
     g_splash.text_x  = 16;
     g_splash.line_y  = (uint16_t)(disp->height - SPLASH_MAX_LINES * SPLASH_LINE_H - 8);
@@ -250,7 +250,7 @@ int po_boot_splash_start(po_display_t *disp)
     po_display_clear(disp, SPLASH_BG_COLOR);
     blit_logo(&g_splash, 0);
     {
-        uint16_t y_cpu = (uint16_t)(g_splash.logo_y + SPLASH_LOGO_H + 8);
+        uint16_t y_cpu = (uint16_t)(g_splash.logo_y + SPLASH_LOGO_HEIGHT + 8);
         if (y_cpu + SPLASH_FONT_H <= disp->height)
             draw_string(&g_splash, g_cpu_line, g_splash.text_x, y_cpu,
                         SPLASH_FG_COLOR);
