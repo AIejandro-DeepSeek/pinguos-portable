@@ -15,9 +15,10 @@
 #define PO_UI_BUF_LINES   40
 
 /* duracion de cada fase, en ms */
-#define PO_UI_T_LOGO_IN   700
-#define PO_UI_T_SPIN      1400
-#define PO_UI_T_FADE_OUT  400
+#define PO_UI_T_LOGO_IN   1400      /* fade-in del logo, suave */
+#define PO_UI_T_RING_IN   500       /* aparicion del anillo */
+#define PO_UI_T_SPIN      2600      /* espera girando */
+#define PO_UI_T_FADE_OUT  1000      /* fundido final a negro */
 
 /* color del anillo, igual que el icono de carga del concepto */
 #define PO_UI_RING_COLOR  lv_color_hex(0xFFFFFF)
@@ -143,6 +144,11 @@ static void anim_logo_opa(void *obj, int32_t v)
     lv_obj_set_style_img_opa((lv_obj_t *)obj, (lv_opa_t)v, 0);
 }
 
+static void anim_ring_opa(void *obj, int32_t v)
+{
+    lv_obj_set_style_arc_opa((lv_obj_t *)obj, (lv_opa_t)v, LV_PART_INDICATOR);
+}
+
 int po_ui_show_boot_animation(po_display_t *disp)
 {
     if (!disp || !disp->present)
@@ -189,12 +195,19 @@ int po_ui_show_boot_animation(po_display_t *disp)
     lv_anim_set_values(&a, 0, 255);
     lv_anim_set_time(&a, PO_UI_T_LOGO_IN);
     lv_anim_set_exec_cb(&a, anim_logo_opa);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_start(&a);
     pump(PO_UI_T_LOGO_IN);
 
     /* --- fase 2: aparece el anillo y gira -------------------------------- */
-    lv_obj_set_style_arc_opa(ring, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, ring);
+    lv_anim_set_values(&a, 0, 255);
+    lv_anim_set_time(&a, PO_UI_T_RING_IN);
+    lv_anim_set_exec_cb(&a, anim_ring_opa);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+    pump(PO_UI_T_RING_IN);
 
     const uint32_t step = 16;
     const int32_t  deg_per_step = 6;    /* ~375 deg/s, como el concepto */
@@ -206,8 +219,22 @@ int po_ui_show_boot_animation(po_display_t *disp)
     }
 
     /* --- fase 3: fundido final a negro ----------------------------------- */
-    lv_obj_set_style_img_opa(logo, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_arc_opa(ring, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, logo);
+    lv_anim_set_values(&a, 255, 0);
+    lv_anim_set_time(&a, PO_UI_T_FADE_OUT);
+    lv_anim_set_exec_cb(&a, anim_logo_opa);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, ring);
+    lv_anim_set_values(&a, 255, 0);
+    lv_anim_set_time(&a, PO_UI_T_FADE_OUT);
+    lv_anim_set_exec_cb(&a, anim_ring_opa);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+
     pump(PO_UI_T_FADE_OUT);
 
     lv_obj_clean(scr);
