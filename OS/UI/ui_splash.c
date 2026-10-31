@@ -71,10 +71,12 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
             for (int32_t x = 0; x < w; x++) {
                 const int32_t dx = area->x1 + x;
                 if (dx >= 0 && dx < (int32_t)d->width) {
+                    /* lv_color_t guarda 5/6/5 bits: hay que expandir a 8 */
                     lv_color_t c = px[y * w + x];
-                    row[dx] = ((uint32_t)c.ch.red   << 16) |
-                              ((uint32_t)c.ch.green << 8)  |
-                              ((uint32_t)c.ch.blue);
+                    const uint32_t r = (uint32_t)c.ch.red   * 255u / 31u;
+                    const uint32_t g = (uint32_t)c.ch.green * 255u / 63u;
+                    const uint32_t b = (uint32_t)c.ch.blue  * 255u / 31u;
+                    row[dx] = (r << 16) | (g << 8) | b;
                 }
             }
         }
@@ -159,7 +161,7 @@ int po_ui_show_boot_animation(po_display_t *disp)
     lv_obj_t *logo = lv_img_create(scr);
     lv_img_set_src(logo, &po_logo_dsc);
     lv_obj_align(logo, LV_ALIGN_CENTER, 0, -46);
-    lv_obj_set_style_img_opa(logo, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_img_opa(logo, LV_OPA_COVER, 0);
 
     /* --- anillo de carga bajo el logo ------------------------------------ */
     lv_obj_t *ring = lv_arc_create(scr);
@@ -189,7 +191,6 @@ int po_ui_show_boot_animation(po_display_t *disp)
     lv_anim_set_exec_cb(&a, anim_logo_opa);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_start(&a);
-
     pump(PO_UI_T_LOGO_IN);
 
     /* --- fase 2: aparece el anillo y gira -------------------------------- */
