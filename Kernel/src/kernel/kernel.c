@@ -21,7 +21,7 @@
 #include "pinguos.h"
 #include "kernel.h"
 #include "boot.h"
-#include "../OS/UI/ui_splash.h"
+#include "ui_splash.h"
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
