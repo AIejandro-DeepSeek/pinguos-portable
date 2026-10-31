@@ -71,10 +71,10 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
             for (int32_t x = 0; x < w; x++) {
                 const int32_t dx = area->x1 + x;
                 if (dx >= 0 && dx < (int32_t)d->width) {
-                    lv_color16_t c = lv_color_to16(px[y * w + x]);
-                    row[dx] = ((uint32_t)(c.ch.red   << 3) << 16) |
-                              ((uint32_t)(c.ch.green << 2) << 8) |
-                              ((uint32_t)(c.ch.blue  << 3));
+                    lv_color_t c = px[y * w + x];
+                    row[dx] = ((uint32_t)c.ch.red   << 16) |
+                              ((uint32_t)c.ch.green << 8)  |
+                              ((uint32_t)c.ch.blue);
                 }
             }
         }
