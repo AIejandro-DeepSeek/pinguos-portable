@@ -80,13 +80,7 @@ static inline void put_px(po_boot_splash_t *sp, uint16_t x, uint16_t y,
     }
 }
 
-static void fill_rect(po_boot_splash_t *sp, uint16_t x, uint16_t y,
-                      uint16_t w, uint16_t h, uint32_t c565)
-{
-    for (uint16_t j = 0; j < h; j++)
-        for (uint16_t i = 0; i < w; i++)
-            put_px(sp, (uint16_t)(x + i), (uint16_t)(y + j), c565);
-}
+/* removido: fill_rect no usado por ahora (lo usa el scroll animado futuro) */
 
 static void blit_logo(po_boot_splash_t *sp, int16_t yoff)
 {
@@ -136,17 +130,11 @@ static void draw_string(po_boot_splash_t *sp, const char *s, uint16_t x,
 /* ---------------------------------------------------------------------------
  *  Utilidades
  * ------------------------------------------------------------------------- */
-static void splash_sleep_ms(long ms)
-{
-    struct timespec ts;
-    ts.tv_sec  = ms / 1000;
-    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
-    nanosleep(&ts, NULL);
-}
+/* removido: splash_sleep_ms no usado por ahora (lo usa el scroll animado futuro) */
 
 static uint32_t splash_rand(void)
 {
-    static uint32_t seed = 0x51ngevon;
+    static uint32_t seed = 0x5100EC70u;   /* valor inicial arbitrario */
     seed = seed * 1664525u + 1013904223u;
     return seed;
 }
@@ -228,14 +216,10 @@ static void splash_render(void)
             uint16_t tx = (uint16_t)(d->width - 8 * SPLASH_FONT_W - 8);
             draw_string(sp, tag, tx, y, col);
         } else {
-            /* animando: texto + puntos crecientes */
+            /* animando: texto + puntos crecientes los dibuja el hilo en boot.c;
+             * aqui solo el texto base (los puntos van al final del string) */
             snprintf(buf, sizeof(buf), "%s", sp->line_text[i]);
-            uint16_t base_w = (uint16_t)strlen(buf) * SPLASH_FONT_W;
             draw_string(sp, buf, sp->text_x, y, SPLASH_FG_COLOR);
-
-            int dots = sp->line_done[i] ? 0
-                     : 3 + (int)((splash_rand() >> 8) % SPLASH_DOTS_MAX);
-            (void)dots; /* puntos calculados por el hilo animador */
         }
     }
 
