@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file lv_conf.h
  * Configuration file for v8.3.11
  */
@@ -782,5 +782,4 @@
 
 #endif /*LV_CONF_H*/
 
-#endif /*End of "Content enable"*/
 #endif /*PO_LV_CONF_H*/
