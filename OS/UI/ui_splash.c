@@ -146,6 +146,9 @@ static void anim_logo_opa(void *obj, int32_t v)
 
 static void anim_ring_opa(void *obj, int32_t v)
 {
+    /* el anillo tiene dos partes: la pista gris (MAIN) y el arco blanco
+     * (INDICATOR); ambas deben fundirse para que desaparezca del todo */
+    lv_obj_set_style_arc_opa((lv_obj_t *)obj, (lv_opa_t)v, LV_PART_MAIN);
     lv_obj_set_style_arc_opa((lv_obj_t *)obj, (lv_opa_t)v, LV_PART_INDICATOR);
 }
 
@@ -172,7 +175,7 @@ int po_ui_show_boot_animation(po_display_t *disp)
     /* --- anillo de carga bajo el logo ------------------------------------ */
     lv_obj_t *ring = lv_arc_create(scr);
     lv_obj_set_size(ring, 88, 88);
-    lv_obj_align(ring, LV_ALIGN_CENTER, 0, 104);
+    lv_obj_align(ring, LV_ALIGN_CENTER, 0, 132);
     lv_arc_set_rotation(ring, 0);
     lv_arc_set_bg_angles(ring, 0, 360);
     lv_arc_set_angles(ring, 0, 360 - PO_UI_RING_GAP);
@@ -180,6 +183,7 @@ int po_ui_show_boot_animation(po_display_t *disp)
     lv_obj_set_style_arc_width(ring, 11, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(ring, lv_color_hex(0x3A3A3A), LV_PART_MAIN);
     lv_obj_set_style_arc_color(ring, PO_UI_RING_COLOR, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(ring, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_arc_opa(ring, LV_OPA_TRANSP, LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_set_style_border_width(ring, 0, LV_PART_KNOB);
