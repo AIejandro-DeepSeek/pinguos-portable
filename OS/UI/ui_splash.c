@@ -175,7 +175,7 @@ int po_ui_show_boot_animation(po_display_t *disp)
     /* --- anillo de carga bajo el logo ------------------------------------ */
     lv_obj_t *ring = lv_arc_create(scr);
     lv_obj_set_size(ring, 88, 88);
-    lv_obj_align(ring, LV_ALIGN_CENTER, 0, 132);
+    lv_obj_align(ring, LV_ALIGN_CENTER, 0, 152);
     lv_arc_set_rotation(ring, 0);
     lv_arc_set_bg_angles(ring, 0, 360);
     lv_arc_set_angles(ring, 0, 360 - PO_UI_RING_GAP);
