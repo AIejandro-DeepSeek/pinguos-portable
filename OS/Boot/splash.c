@@ -58,6 +58,7 @@ struct po_boot_splash {
     bool          line_warn[SPLASH_MAX_LINES];
     int           n_lines;
     int           top_line;
+    int           max_lines;            /* lineas que caben bajo el logo     */
 };
 
 static po_boot_splash_t g_splash;
@@ -270,13 +271,17 @@ int po_boot_splash_start(po_display_t *disp)
     g_splash.line_y  = (uint16_t)(g_splash.cpu_y + SPLASH_FONT_GLYPH_H +
                                   SPLASH_GAP_CPU_LINES);
 
-    /* si las lineas no caben, las subimos (pantallas chicas) */
-    if (g_splash.line_y + SPLASH_MAX_LINES * SPLASH_LINE_H > disp->height) {
-        g_splash.line_y = (uint16_t)(disp->height -
-                                     SPLASH_MAX_LINES * SPLASH_LINE_H - 4);
+    /* Cuantas lineas caben de verdad por debajo del logo. Nunca subimos
+     * line_y por encima de su posicion natural: eso hacia que las lineas de
+     * init se dibujaran ENCIMA del logo. Si no caben todas, la lista hace
+     * scroll (se descartan las mas viejas). */
+    {
+        int avail = (int)(disp->height - g_splash.line_y - 2);
+        int fits  = avail > 0 ? avail / SPLASH_LINE_H : 1;
+        if (fits < 1)
+            fits = 1;
+        g_splash.max_lines = fits < SPLASH_MAX_LINES ? fits : SPLASH_MAX_LINES;
     }
-    if (disp->height < 320)
-        g_splash.line_y = (uint16_t)(disp->height / 2);
 
     splash_read_cpu_line();
 
@@ -293,14 +298,14 @@ int po_boot_splash_line(const char *text)
         return PO_ERR_INVALID;
 
     po_boot_splash_t *sp = &g_splash;
-    if (sp->n_lines >= SPLASH_MAX_LINES) {
+    int limit = sp->max_lines > 0 ? sp->max_lines : SPLASH_MAX_LINES;
+    if (sp->n_lines >= limit) {
         sp->top_line++;
         sp->logo_scroll += SPLASH_LINE_H;
     }
 
-    int i = sp->n_lines < SPLASH_MAX_LINES ? sp->n_lines
-                                           : SPLASH_MAX_LINES - 1;
-    if (sp->n_lines < SPLASH_MAX_LINES)
+    int i = sp->n_lines < limit ? sp->n_lines : limit - 1;
+    if (sp->n_lines < limit)
         sp->n_lines++;
 
     snprintf(sp->line_text[i], sizeof(sp->line_text[i]), "%s", text);
