@@ -16,10 +16,12 @@
 #include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <dirent.h>
 
 #include "pinguos.h"
 #include "kernel.h"
 #include "boot.h"
+#include "../OS/UI/ui_splash.h"
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
@@ -125,6 +127,9 @@ static int init_nvs_log(void)
     return 0;
 }
 
+/* resultado real de init_nvs_log(), para reportarlo en el splash */
+static bool g_nvs_ok = false;
+
 int po_kernel_init(po_kernel_t *k)
 {
     memset(k, 0, sizeof(*k));
@@ -133,7 +138,8 @@ int po_kernel_init(po_kernel_t *k)
     k->initialized = true;
 
     /* 1. NVS + logger (lo más temprano posible) */
-    if (init_nvs_log() != 0) {
+    g_nvs_ok = (init_nvs_log() == 0);
+    if (!g_nvs_ok) {
         fprintf(stderr, "[PinguOS] error crítico: sin NVS/logger\n");
         return -1;
     }
@@ -162,35 +168,82 @@ int po_kernel_init(po_kernel_t *k)
             po_log(PO_LOG_WARN, PO_ERR_II_DISPLAY_LOST,
                    "Display no disponible (rc=%d): modo sin UI", r);
         } else {
-            /* splash BIOS: logo + lineas de init con [ OK ]/[FAIL] */
+            /* splash BIOS: logo + lineas de init con estados REALES
+             * (nada de [ OK ] hardcodeado: cada linea reporta lo que pasó) */
             if (po_boot_init(&disp) == PO_OK) {
+                /* --- Kernel: estamos corriendo, es OK por definición --- */
                 po_boot_step("Initializing PinguOS Kernel");
                 po_boot_ok(true);
 
+                /* --- NVS: resultado real de init_nvs_log() --- */
+                po_boot_step("Initializing NVS Storage");
+                po_boot_ok(g_nvs_ok);
+
+                /* --- Sensores/drivers: init real + conteo de activos --- */
                 po_boot_step("Initializing Sensors");
-                /* gestor de drivers arranca Despues: linea informativa */
-                po_boot_ok(true);
+                int drv_rc = po_drivers_init();
+                if (drv_rc == PO_OK) {
+                    po_sensor_t sens[PO_MAX_SENSORS];
+                    int ns = po_drivers_read_all(sens, PO_MAX_SENSORS);
+                    int active = 0;
+                    for (int i = 0; i < ns; i++)
+                        if (sens[i].active)
+                            active++;
+                    po_log(PO_LOG_INFO, 0,
+                           "Sensores activos: %d/%d", active, ns);
+                    /* realista: sin sensores activos es una advertencia,
+                     * no un éxito */
+                    po_boot_ok(active > 0);
+                } else {
+                    po_boot_ok(false);
+                }
 
-                po_boot_step("Display Touch Stablishing Conection");
-                po_boot_ok(true);   /* TODO: chequear real con evtest/probe */
+                /* --- Touch: probe real de /dev/input/event* --- */
+                po_boot_step("Display Touch Connection");
+                bool touch_found = false;
+                {
+                    DIR *dir = opendir("/dev/input");
+                    if (dir) {
+                        struct dirent *e;
+                        while ((e = readdir(dir)) != NULL) {
+                            if (strncmp(e->d_name, "event", 5) == 0) {
+                                touch_found = true;
+                                break;
+                            }
+                        }
+                        closedir(dir);
+                    }
+                }
+                if (touch_found)
+                    po_boot_ok(true);
+                else {
+                    po_log(PO_LOG_WARN, 0,
+                           "Touch no detectado en /dev/input");
+                    po_boot_warn();     /* [WARN]: sigue sin touch */
+                }
 
+                /* --- Watchdog: resultado real --- */
+                po_boot_step("Initializing Watchdog");
+                po_boot_ok(po_wdt_init() == PO_OK);
+
+                /* --- Estado final: realista según modo de degradación --- */
                 po_boot_step("Initializing PinguOS");
-                po_boot_ok(true);
+                po_degrade_t st;
+                po_degrade_get(&st);
+                if (st.mode == PO_DEGRADE_NORMAL)
+                    po_boot_ok(true);
+                else {
+                    po_log(PO_LOG_WARN, 0,
+                           "Modo de degradacion activo: %d (%s)",
+                           st.mode, st.desc);
+                    po_boot_warn();     /* [WARN]: modo degradado */
+                }
 
+                /* --- Arranque animado del sistema (despues del [ OK ]) --- */
                 po_boot_end();
+                po_ui_show_boot_animation(&disp);
             }
         }
-    }
-
-    /* 4. Watchdog */
-    if (po_wdt_init() != PO_OK) {
-        po_log(PO_LOG_ERROR, PO_ERR_III_KERNEL_PANIC,
-               "No se pudo iniciar watchdog");
-    }
-
-    /* 5. Gestor de drivers/sensores */
-    if (po_drivers_init() != PO_OK) {
-        po_log(PO_LOG_WARN, 0, "Gestor de drivers con errores al iniciar");
     }
 
     po_log(PO_LOG_INFO, 0, "PinguOS %s iniciado (prioridad kernel=%d)",

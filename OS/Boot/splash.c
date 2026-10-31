@@ -2,6 +2,13 @@
  * ============================================================================
  *  PinguOS Portable - Boot splash estilo BIOS (implementación)
  * ============================================================================
+ *  Layout @ 800x480 (adaptativo):
+ *    - Barra superior azul: solo "PinguOS BIOS v1.0"
+ *    - Logo "Latinoamerican Megatrends" alineado a la IZQUIERDA
+ *    - Línea de CPU debajo del logo (zona propia, sin solaparse)
+ *    - Líneas de init: "texto..." con puntos animados que se reemplazan
+ *      por [ OK ] / [FAIL] / [WARN] en la MISMA línea
+ * ============================================================================
  */
 #include "splash.h"
 
@@ -16,21 +23,22 @@
 #include "assets/splash_font.h"
 
 /* ---------------------------------------------------------------------------
- *  Constantes del layout (@ 800x480, adaptativo a otras resoluciones)
+ *  Constantes del layout
  * ------------------------------------------------------------------------- */
-#define SPLASH_MAX_LINES      16          /* lineas visibles de init          */
+#define SPLASH_MAX_LINES      14          /* lineas visibles de init          */
 #define SPLASH_LINE_H         18          /* alto de linea (fuente 8x16 + 2)  */
-#define SPLASH_DOTS_MIN       3           /* puntos minimo mientras anima     */
-#define SPLASH_DOTS_MAX       14          /* puntos maximo antes de resolver  */
-#define SPLASH_DOTS_STEP_MS   90          /* ms por punto nuevo               */
-#define SPLASH_ANIM_MIN_MS    350         /* tiempo minimo por linea          */
-#define SPLASH_ANIM_VAR_MS    550         /* variacion pseudo-aleatoria       */
-#define SPLASH_SCROLL_STEP    1           /* px por frame al desplazar logo   */
-#define SPLASH_SCROLL_MS      25          /* periodo del scroll               */
 #define SPLASH_BG_COLOR       0x0000      /* negro RGB565                     */
-#define SPLASH_FG_COLOR       0xFFFF      /* blanco RGB565                    */
-#define SPLASH_OK_COLOR       0x07E0      /* verde RGB565                     */
-#define SPLASH_FAIL_COLOR     0xF800      /* rojo RGB565                      */
+#define SPLASH_FG_COLOR       0xFFFF      /* blanco                           */
+#define SPLASH_OK_COLOR       0x07E0      /* verde                            */
+#define SPLASH_FAIL_COLOR     0xF800      /* rojo                             */
+#define SPLASH_WARN_COLOR     0xFFE0      /* amarillo                         */
+#define SPLASH_BAR_COLOR      0x1082      /* azul BIOS oscuro                 */
+#define SPLASH_DIM_COLOR      0x8410      /* gris                             */
+
+#define SPLASH_HEADER_H       22
+#define SPLASH_MARGIN_X       8           /* logo bien pegado a la izquierda  */
+#define SPLASH_TEXT_X         16          /* margen del texto de init         */
+#define SPLASH_GAP_CPU_LINES  24          /* separacion CPU -> lineas init    */
 
 /* ---------------------------------------------------------------------------
  *  Estado del splash
@@ -38,28 +46,25 @@
 struct po_boot_splash {
     po_display_t *disp;
 
-    /* geometria */
-    uint16_t      logo_x, logo_y;       /* esquina sup-izq del logo         */
-    uint16_t      text_x;               /* margen izquierdo del texto       */
-    uint16_t      line_y;               /* y de la proxima linea            */
+    uint16_t      logo_x, logo_y;
+    uint16_t      line_y;               /* y de la primera linea de init    */
+    uint16_t      cpu_y;                /* y de la linea de CPU             */
 
-    /* scroll del logo */
-    int16_t       logo_scroll;          /* px desplazados hacia arriba      */
+    int16_t       logo_scroll;
 
-    /* lineas */
-    uint16_t      line_row[SPLASH_MAX_LINES];
     char          line_text[SPLASH_MAX_LINES][64];
     bool          line_done[SPLASH_MAX_LINES];
     bool          line_ok[SPLASH_MAX_LINES];
+    bool          line_warn[SPLASH_MAX_LINES];
     int           n_lines;
-    int           top_line;             /* primera linea visible            */
+    int           top_line;
 };
 
 static po_boot_splash_t g_splash;
 static bool             g_splash_active = false;
 
 /* ---------------------------------------------------------------------------
- *  Primitivas de dibujo sobre po_display_t (RGB565 o XRGB8888)
+ *  Primitivas de dibujo
  * ------------------------------------------------------------------------- */
 static inline void put_px(po_boot_splash_t *sp, uint16_t x, uint16_t y,
                           uint32_t c565)
@@ -71,7 +76,6 @@ static inline void put_px(po_boot_splash_t *sp, uint16_t x, uint16_t y,
         ((uint16_t *)((uint8_t *)d->fb + (size_t)y * d->pitch))[x] =
             (uint16_t)c565;
     } else {
-        /* expandir RGB565 -> RGB888 */
         uint32_t r = ((c565 >> 11) & 0x1F) << 3;
         uint32_t g = ((c565 >> 5) & 0x3F) << 2;
         uint32_t b = (c565 & 0x1F) << 3;
@@ -80,7 +84,26 @@ static inline void put_px(po_boot_splash_t *sp, uint16_t x, uint16_t y,
     }
 }
 
-/* removido: fill_rect no usado por ahora (lo usa el scroll animado futuro) */
+static void fill_rect(po_boot_splash_t *sp, uint16_t x, uint16_t y,
+                      uint16_t w, uint16_t h, uint32_t c565)
+{
+    po_display_t *d = sp->disp;
+    for (uint16_t yy = y; yy < (uint16_t)(y + h); yy++) {
+        if (yy >= d->height)
+            break;
+        for (uint16_t xx = x; xx < (uint16_t)(x + w); xx++) {
+            if (xx >= d->width)
+                break;
+            put_px(sp, xx, yy, c565);
+        }
+    }
+}
+
+/* borra una franja horizontal (para actualizar una linea sin redibujar todo) */
+static void clear_line(po_boot_splash_t *sp, uint16_t y, uint16_t h)
+{
+    fill_rect(sp, 0, y, (uint16_t)sp->disp->width, h, SPLASH_BG_COLOR);
+}
 
 static void blit_logo(po_boot_splash_t *sp, int16_t yoff)
 {
@@ -127,30 +150,23 @@ static void draw_string(po_boot_splash_t *sp, const char *s, uint16_t x,
         draw_char(sp, *s, x, y, c565);
 }
 
-/* ---------------------------------------------------------------------------
- *  Utilidades
- * ------------------------------------------------------------------------- */
-/* removido: splash_sleep_ms no usado por ahora (lo usa el scroll animado futuro) */
-
-static uint32_t splash_rand(void)
+/* texto alineado a la derecha (termina en x_right) */
+static void draw_string_right(po_boot_splash_t *sp, const char *s,
+                              uint16_t x_right, uint16_t y, uint32_t c565)
 {
-    static uint32_t seed = 0x5100EC70u;   /* valor inicial arbitrario */
-    seed = seed * 1664525u + 1013904223u;
-    return seed;
+    uint16_t w = (uint16_t)(strlen(s) * SPLASH_FONT_W);
+    uint16_t x = (x_right > w) ? (uint16_t)(x_right - w) : 0;
+    draw_string(sp, s, x, y, c565);
 }
 
 /* ---------------------------------------------------------------------------
- *  Redibujo de la scena completa
- *   - limpia la franja visible
- *   - logo en su posicion actual (con scroll)
- *   - linea de CPU (RK3566 @ freq + bytes de RAM leidos de /proc/meminfo)
- *   - lineas de init con su estado ([ OK ] / [FAIL] / puntos animados)
+ *  Utilidades
  * ------------------------------------------------------------------------- */
 static char g_cpu_line[96];
+static char g_ram_line[64];
 
 static void splash_read_cpu_line(void)
 {
-    /* frecuencia maxima del cpu0 */
     long khz = 1800000;
     FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
                     "r");
@@ -161,7 +177,6 @@ static void splash_read_cpu_line(void)
         fclose(f);
     }
 
-    /* RAM total en bytes */
     long kb = 2031124;
     f = fopen("/proc/meminfo", "r");
     if (f) {
@@ -177,10 +192,19 @@ static void splash_read_cpu_line(void)
     }
 
     snprintf(g_cpu_line, sizeof(g_cpu_line),
-             "Rockchip RK3566 @ %ldMHz   %ld bytes RAM",
-             khz / 1000, kb * 1024L);
+             "Rockchip RK3566 @ %ldMHz", khz / 1000);
+    snprintf(g_ram_line, sizeof(g_ram_line), "%ld MB RAM", kb / 1024);
 }
 
+/* y de la linea i (visible) */
+static uint16_t line_y_of(po_boot_splash_t *sp, int i)
+{
+    return (uint16_t)(sp->line_y + (i - sp->top_line) * SPLASH_LINE_H);
+}
+
+/* ---------------------------------------------------------------------------
+ *  Redibujo de la escena completa
+ * ------------------------------------------------------------------------- */
 static void splash_render(void)
 {
     po_boot_splash_t *sp = &g_splash;
@@ -189,41 +213,43 @@ static void splash_render(void)
     /* 1. fondo */
     po_display_clear(d, SPLASH_BG_COLOR);
 
-    /* 2. logo (con scroll horizontal hacia arriba) */
+    /* 2. barra superior estilo BIOS (solo PinguOS BIOS v1.0) */
+    fill_rect(sp, 0, 0, d->width, SPLASH_HEADER_H, SPLASH_BAR_COLOR);
+    draw_string(sp, "PinguOS BIOS v1.0", SPLASH_MARGIN_X, 3, SPLASH_FG_COLOR);
+
+    /* 3. logo alineado a la izquierda (con scroll si desborda) */
     blit_logo(sp, 0);
 
-    /* 3. linea de CPU, debajo del logo */
-    uint16_t y_cpu = (uint16_t)(sp->logo_y + SPLASH_LOGO_HEIGHT - sp->logo_scroll + 8);
-    if (y_cpu + SPLASH_FONT_GLYPH_H <= d->height)
-        draw_string(sp, g_cpu_line, sp->text_x, y_cpu, SPLASH_FG_COLOR);
+    /* 4. linea de CPU debajo del logo (zona propia, sin solaparse) */
+    if (sp->cpu_y + SPLASH_FONT_GLYPH_H <= d->height) {
+        draw_string(sp, g_cpu_line, SPLASH_TEXT_X, sp->cpu_y, SPLASH_FG_COLOR);
+        draw_string_right(sp, g_ram_line,
+                          (uint16_t)(d->width - SPLASH_MARGIN_X), sp->cpu_y,
+                          SPLASH_DIM_COLOR);
+    }
 
-    /* 4. lineas de init */
+    /* 5. lineas de init: texto a la izquierda, estado a la derecha */
     for (int i = sp->top_line; i < sp->n_lines; i++) {
-        int idx = i - sp->top_line;
-        uint16_t y = (uint16_t)(sp->line_y + idx * SPLASH_LINE_H);
+        uint16_t y = line_y_of(sp, i);
         if (y + SPLASH_FONT_GLYPH_H > d->height)
             break;
 
-        char buf[80];
-
         if (sp->line_done[i]) {
-            snprintf(buf, sizeof(buf), "%s", sp->line_text[i]);
-            draw_string(sp, buf, sp->text_x, y, SPLASH_FG_COLOR);
-
-            /* estado a la derecha */
-            const char *tag = sp->line_ok[i] ? "[ OK ]" : "[FAIL]";
-            uint32_t col = sp->line_ok[i] ? SPLASH_OK_COLOR : SPLASH_FAIL_COLOR;
-            uint16_t tx = (uint16_t)(d->width - 8 * SPLASH_FONT_W - 8);
-            draw_string(sp, tag, tx, y, col);
+            draw_string(sp, sp->line_text[i], SPLASH_TEXT_X, y,
+                        SPLASH_FG_COLOR);
+            const char *tag;
+            uint32_t col;
+            if (sp->line_ok[i])       { tag = "[ OK ]";  col = SPLASH_OK_COLOR;   }
+            else if (sp->line_warn[i]){ tag = "[WARN]";  col = SPLASH_WARN_COLOR; }
+            else                      { tag = "[FAIL]";  col = SPLASH_FAIL_COLOR; }
+            draw_string_right(sp, tag,
+                              (uint16_t)(d->width - SPLASH_MARGIN_X), y, col);
         } else {
-            /* animando: texto + puntos crecientes los dibuja el hilo en boot.c;
-             * aqui solo el texto base (los puntos van al final del string) */
-            snprintf(buf, sizeof(buf), "%s", sp->line_text[i]);
-            draw_string(sp, buf, sp->text_x, y, SPLASH_FG_COLOR);
+            /* animando: texto + puntos (los agrega el hilo en boot.c) */
+            draw_string(sp, sp->line_text[i], SPLASH_TEXT_X, y,
+                        SPLASH_FG_COLOR);
         }
     }
-
-    (void)sp->line_row; /* rows ya calculados al agregar las lineas */
 }
 
 /* ---------------------------------------------------------------------------
@@ -236,25 +262,25 @@ int po_boot_splash_start(po_display_t *disp)
 
     memset(&g_splash, 0, sizeof(g_splash));
     g_splash.disp    = disp;
-    g_splash.logo_x  = (uint16_t)((disp->width - SPLASH_LOGO_WIDTH) / 2);
-    g_splash.logo_y  = 12;
-    g_splash.text_x  = 16;
-    g_splash.line_y  = (uint16_t)(disp->height - SPLASH_MAX_LINES * SPLASH_LINE_H - 8);
-    /* si la pantalla es mas chica, arranca las lineas mas arriba */
+    g_splash.logo_x  = SPLASH_MARGIN_X;                 /* bien a la izquierda */
+    g_splash.logo_y  = (uint16_t)(SPLASH_HEADER_H + 8);
+    /* zona de lineas: debajo del logo + linea CPU, con margen extra para
+     * que "Initializing..." y "Rockchip..." nunca se mezclen */
+    g_splash.cpu_y   = (uint16_t)(g_splash.logo_y + SPLASH_LOGO_HEIGHT + 8);
+    g_splash.line_y  = (uint16_t)(g_splash.cpu_y + SPLASH_FONT_GLYPH_H +
+                                  SPLASH_GAP_CPU_LINES);
+
+    /* si las lineas no caben, las subimos (pantallas chicas) */
+    if (g_splash.line_y + SPLASH_MAX_LINES * SPLASH_LINE_H > disp->height) {
+        g_splash.line_y = (uint16_t)(disp->height -
+                                     SPLASH_MAX_LINES * SPLASH_LINE_H - 4);
+    }
     if (disp->height < 320)
-        g_splash.line_y  = (uint16_t)(disp->height / 2);
+        g_splash.line_y = (uint16_t)(disp->height / 2);
 
     splash_read_cpu_line();
 
-    /* primer render: fondo + logo + linea de CPU */
-    po_display_clear(disp, SPLASH_BG_COLOR);
-    blit_logo(&g_splash, 0);
-    {
-        uint16_t y_cpu = (uint16_t)(g_splash.logo_y + SPLASH_LOGO_HEIGHT + 8);
-        if (y_cpu + SPLASH_FONT_GLYPH_H <= disp->height)
-            draw_string(&g_splash, g_cpu_line, g_splash.text_x, y_cpu,
-                        SPLASH_FG_COLOR);
-    }
+    splash_render();
     po_display_flush(disp);
 
     g_splash_active = true;
@@ -268,7 +294,6 @@ int po_boot_splash_line(const char *text)
 
     po_boot_splash_t *sp = &g_splash;
     if (sp->n_lines >= SPLASH_MAX_LINES) {
-        /* desborda: el logo sube y las lineas se desplazan */
         sp->top_line++;
         sp->logo_scroll += SPLASH_LINE_H;
     }
@@ -280,18 +305,41 @@ int po_boot_splash_line(const char *text)
 
     snprintf(sp->line_text[i], sizeof(sp->line_text[i]), "%s", text);
     sp->line_done[i] = false;
+    sp->line_warn[i] = false;
 
-    /* dibujo inmediato del texto (sin puntos aun) */
     splash_render();
     po_display_flush(sp->disp);
     return PO_OK;
 }
 
-void po_boot_splash_done(bool ok)
+/* actualiza el texto de la linea ACTUAL (animacion de puntos) SIN agregar
+ * una linea nueva: borra la franja y redibuja solo esa linea */
+int po_boot_splash_update(const char *text)
 {
-    if (!g_splash_active)
-        return;
+    if (!g_splash_active || !text)
+        return PO_ERR_INVALID;
 
+    po_boot_splash_t *sp = &g_splash;
+    int i = sp->n_lines - 1;
+    if (i < 0)
+        return PO_ERR_INVALID;
+
+    snprintf(sp->line_text[i], sizeof(sp->line_text[i]), "%s", text);
+
+    uint16_t y = line_y_of(sp, i);
+    if (y + SPLASH_FONT_GLYPH_H > sp->disp->height)
+        return PO_OK;
+
+    clear_line(sp, y, SPLASH_LINE_H);
+    draw_string(sp, sp->line_text[i], SPLASH_TEXT_X, y, SPLASH_FG_COLOR);
+    po_display_flush(sp->disp);
+    return PO_OK;
+}
+
+/* resuelve la ultima linea: reemplaza los puntos por [ OK ]/[FAIL]/[WARN]
+ * en la MISMA linea */
+static void splash_resolve(bool ok, bool warn)
+{
     po_boot_splash_t *sp = &g_splash;
     int i = sp->n_lines - 1;
     if (i < 0)
@@ -299,10 +347,37 @@ void po_boot_splash_done(bool ok)
 
     sp->line_done[i] = true;
     sp->line_ok[i]   = ok;
+    sp->line_warn[i] = warn;
 
-    /* render final de la linea con el estado resuelto */
-    splash_render();
+    uint16_t y = line_y_of(sp, i);
+    if (y + SPLASH_FONT_GLYPH_H > sp->disp->height)
+        return;
+
+    clear_line(sp, y, SPLASH_LINE_H);
+    draw_string(sp, sp->line_text[i], SPLASH_TEXT_X, y, SPLASH_FG_COLOR);
+    const char *tag;
+    uint32_t col;
+    if (ok)            { tag = "[ OK ]";  col = SPLASH_OK_COLOR;   }
+    else if (warn)     { tag = "[WARN]";  col = SPLASH_WARN_COLOR; }
+    else               { tag = "[FAIL]";  col = SPLASH_FAIL_COLOR; }
+    draw_string_right(sp, tag, (uint16_t)(sp->disp->width - SPLASH_MARGIN_X),
+                      y, col);
     po_display_flush(sp->disp);
+}
+
+void po_boot_splash_done(bool ok)
+{
+    if (!g_splash_active)
+        return;
+    splash_resolve(ok, false);
+}
+
+/* estado intermedio "realista": la linea termino pero con advertencia */
+void po_boot_splash_warn(void)
+{
+    if (!g_splash_active)
+        return;
+    splash_resolve(false, true);
 }
 
 int po_boot_splash_finish(void)
@@ -310,7 +385,5 @@ int po_boot_splash_finish(void)
     if (!g_splash_active)
         return PO_OK;
     g_splash_active = false;
-    /* la pantalla queda con el splash dibujado; el display lo cierra quien
-     * lo abrio (po_kernel_init no lo cierra: LVGL tomara el mismo fb) */
     return PO_OK;
 }

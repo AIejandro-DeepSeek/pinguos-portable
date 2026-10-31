@@ -31,6 +31,13 @@ int  po_boot_splash_start(po_display_t *disp);
 int  po_boot_splash_line(const char *text);
 void po_boot_splash_done(bool ok);
 
+/* actualiza el texto de la linea ACTUAL (animacion de puntos) sin agregar
+ * una linea nueva */
+int  po_boot_splash_update(const char *text);
+
+/* resuelve la ultima linea como [WARN] (termino, pero con advertencia) */
+void po_boot_splash_warn(void);
+
 /* termina el splash y libera la pantalla (la deja dibujada tal cual) */
 int  po_boot_splash_finish(void);
 

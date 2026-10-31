@@ -27,7 +27,9 @@ static void anim_sleep_ms(long ms)
     nanosleep(&ts, NULL);
 }
 
-/* dibuja "texto..." con puntos crecientes hasta que la linea se resuelve */
+/* dibuja "texto..." con puntos crecientes hasta que la linea se resuelve.
+ * IMPORTANTE: usa po_boot_splash_update() para ACTUALIZAR la linea actual,
+ * no para crear una nueva (antes se amontonaban las lineas) */
 static void *anim_thread_fn(void *arg)
 {
     (void)arg;
@@ -42,10 +44,9 @@ static void *anim_thread_fn(void *arg)
             for (int i = 0; i < dots && len + 1 < (size_t)n; i++)
                 buf[len++] = '.';
             buf[len] = '\0';
-            po_boot_splash_line(buf);
-            /* splash_line ya renderizo; pero marco done=false no resuelto */
+            po_boot_splash_update(buf);
         }
-        anim_sleep_ms(120);
+        anim_sleep_ms(250);             /* ritmo mas pausado por punto */
     }
     return NULL;
 }
@@ -75,12 +76,29 @@ void po_boot_step(const char *text)
 
 void po_boot_ok(bool ok)
 {
+    /* pausa minima para que el texto con puntos se vea bien antes de
+     * resolverse en [ OK ]/[FAIL] */
+    anim_sleep_ms(700);
+
     /* detiene animacion de la linea actual y resuelve */
     g_anim_run = 0;
     pthread_join(g_anim_thread, NULL);
     po_boot_splash_done(ok);
 
     /* relanza el animador para la siguiente linea */
+    g_anim_run = 1;
+    if (pthread_create(&g_anim_thread, NULL, anim_thread_fn, NULL) != 0)
+        g_anim_run = 0;
+}
+
+void po_boot_warn(void)
+{
+    anim_sleep_ms(700);
+
+    g_anim_run = 0;
+    pthread_join(g_anim_thread, NULL);
+    po_boot_splash_warn();
+
     g_anim_run = 1;
     if (pthread_create(&g_anim_thread, NULL, anim_thread_fn, NULL) != 0)
         g_anim_run = 0;
