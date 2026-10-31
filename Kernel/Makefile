@@ -8,7 +8,7 @@ PKGCONF  := pkg-config
 CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot -I../OS/UI
 CFLAGS   += -I../OS/UI/lvgl
-CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE
+CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE -I../OS/UI
 CFLAGS   += $(shell $(PKGCONF) --cflags libdrm 2>/dev/null)
 LDFLAGS  := -pthread -lrt -lm
 LDFLAGS  += $(shell $(PKGCONF) --libs libdrm 2>/dev/null)
