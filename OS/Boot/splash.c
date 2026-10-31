@@ -112,7 +112,7 @@ static void draw_char(po_boot_splash_t *sp, char ch, uint16_t x, uint16_t y,
         gi = ('?' - SPLASH_FONT_START) & (SPLASH_FONT_COUNT - 1);
 
     const uint8_t *g = splash_font[gi];
-    for (int row = 0; row < SPLASH_FONT_H; row++) {
+    for (int row = 0; row < SPLASH_FONT_GLYPH_H; row++) {
         uint8_t bits = g[row];
         for (int col = 0; col < SPLASH_FONT_W; col++)
             if (bits & (0x80 >> col))
@@ -194,14 +194,14 @@ static void splash_render(void)
 
     /* 3. linea de CPU, debajo del logo */
     uint16_t y_cpu = (uint16_t)(sp->logo_y + SPLASH_LOGO_HEIGHT - sp->logo_scroll + 8);
-    if (y_cpu + SPLASH_FONT_H <= d->height)
+    if (y_cpu + SPLASH_FONT_GLYPH_H <= d->height)
         draw_string(sp, g_cpu_line, sp->text_x, y_cpu, SPLASH_FG_COLOR);
 
     /* 4. lineas de init */
     for (int i = sp->top_line; i < sp->n_lines; i++) {
         int idx = i - sp->top_line;
         uint16_t y = (uint16_t)(sp->line_y + idx * SPLASH_LINE_H);
-        if (y + SPLASH_FONT_H > d->height)
+        if (y + SPLASH_FONT_GLYPH_H > d->height)
             break;
 
         char buf[80];
@@ -251,7 +251,7 @@ int po_boot_splash_start(po_display_t *disp)
     blit_logo(&g_splash, 0);
     {
         uint16_t y_cpu = (uint16_t)(g_splash.logo_y + SPLASH_LOGO_HEIGHT + 8);
-        if (y_cpu + SPLASH_FONT_H <= disp->height)
+        if (y_cpu + SPLASH_FONT_GLYPH_H <= disp->height)
             draw_string(&g_splash, g_cpu_line, g_splash.text_x, y_cpu,
                         SPLASH_FG_COLOR);
     }

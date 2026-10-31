@@ -1,15 +1,15 @@
 /* Auto-generado: fuente bitmap 8x16 (IBM VGA-like), 96 glifos ASCII 32..127.
  * Cada glifo = 16 bytes, 1 bit por pixel (MSB = izquierda).
  * Solo se incluyeron los caracteres necesarios del splash para ahorrar espacio. */
-#ifndef SPLASH_FONT_H
-#define SPLASH_FONT_H
+#ifndef SPLASH_FONT_DATA_H
+#define SPLASH_FONT_DATA_H
 
 #include <stdint.h>
 
 #define SPLASH_FONT_START  32   /* primer glyph: ' '   */
 #define SPLASH_FONT_COUNT  96   /* hasta '~' inclusive */
 #define SPLASH_FONT_W      8
-#define SPLASH_FONT_H      16
+#define SPLASH_FONT_GLYPH_H 16
 
 static const uint8_t splash_font[SPLASH_FONT_COUNT][16] = {
     /* ' ' */ {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
@@ -109,4 +109,4 @@ static const uint8_t splash_font[SPLASH_FONT_COUNT][16] = {
     /* '~' */ {0x00,0x27,0x4E,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 };
 
-#endif /* SPLASH_FONT_H */
+#endif /* SPLASH_FONT_DATA_H */
