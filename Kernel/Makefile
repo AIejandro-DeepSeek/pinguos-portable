@@ -6,9 +6,9 @@
 CC       ?= gcc
 PKGCONF  := pkg-config
 CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
-CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot -I../OS/UI
+CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen
 CFLAGS   += -I../OS/UI/lvgl
-CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE -I../OS/UI
+CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen
 CFLAGS   += $(shell $(PKGCONF) --cflags libdrm 2>/dev/null)
 LDFLAGS  := -pthread -lrt -lm
 LDFLAGS  += $(shell $(PKGCONF) --libs libdrm 2>/dev/null)
@@ -26,6 +26,7 @@ SRCS := \
 	../OS/Boot/boot.c \
 	../OS/Boot/splash.c \
 	../OS/UI/ui_splash.c \
+	../OS/Gui/lockscreen/lockscreen.c \
 	src/core/memory.c \
 	src/core/cpu.c \
 	src/core/watchdog.c \

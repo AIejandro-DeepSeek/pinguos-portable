@@ -22,6 +22,7 @@
 #include "kernel.h"
 #include "boot.h"
 #include "ui_splash.h"
+#include "lockscreen.h"
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
@@ -241,7 +242,12 @@ int po_kernel_init(po_kernel_t *k)
 
                 /* --- Arranque animado del sistema (despues del [ OK ]) --- */
                 po_boot_end();
+
+
                 po_ui_show_boot_animation(&disp);
+
+                /* --- Pantalla de bloqueo (despues del boot logo) --- */
+                po_lockscreen_show(&disp);
             }
         }
     }
