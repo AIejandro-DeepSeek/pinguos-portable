@@ -26,7 +26,7 @@ SRCS := \
 	../OS/Boot/boot.c \
 	../OS/Boot/splash.c \
 	../OS/UI/ui_splash.c \
-	../OS/Gui/lockscreen/lockscreen.c \
+	../OS/Gui/lockscreen/lockscreen.c ../OS/Gui/lockscreen/wallpaper_data.c \
 	src/core/memory.c \
 	src/core/cpu.c \
 	src/core/watchdog.c \

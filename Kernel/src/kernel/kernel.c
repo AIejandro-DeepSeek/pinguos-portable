@@ -23,6 +23,9 @@
 #include "boot.h"
 #include "ui_splash.h"
 #include "lockscreen.h"
+void po_lockscreen_update_time(void);
+uint32_t lv_timer_handler(void);
+
 
 /* estado global del kernel */
 static po_kernel_t g_kernel;
@@ -293,7 +296,11 @@ void po_kernel_run(po_kernel_t *k)
                    (unsigned long long)elapsed);
         }
         k->last_tick_ms = now;
-        po_sleep_ms(250);
+        po_lockscreen_update_time();
+        for (int i = 0; i < 25; i++) {
+            lv_timer_handler();
+            po_sleep_ms(10);
+        }
     }
 }
 
