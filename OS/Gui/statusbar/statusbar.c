@@ -159,9 +159,10 @@ static void sb_wifi_iface(char *out, size_t out_sz)
     closedir(d);
 }
 
-/* La radio es WiFi 6 (802.11ax)? Se lee el driver del dispositivo:
- * drivers conocidos capaces de ax: aicwf_sdio (AIC8800, el del ROCK 3C),
- * mt7921e/mt7921s, iwlwifi, rtw_88xx, ath11k, wfx, etc. */
+/* La red a la que estamos conectados es WiFi 6 (802.11ax)? Se pregunta al
+ * enlace real con iw: solo si el bitrate negocia HE-MCS es WiFi 6. Si la
+ * radio es capaz pero la red es n/ac, se muestran los iconos normales.
+ * iw esta en /usr/sbin (no siempre en el PATH del servicio). */
 static bool sb_wifi6(void)
 {
     char iface[32];
@@ -169,27 +170,24 @@ static bool sb_wifi6(void)
     if (!iface[0])
         return false;
 
-    char link[256];
-    char path[96];
-    snprintf(path, sizeof(path), "/sys/class/net/%s/device/driver",
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "/usr/sbin/iw dev %s link 2>/dev/null",
              iface);
-    ssize_t n = readlink(path, link, sizeof(link) - 1);
-    if (n <= 0)
+    FILE *f = popen(cmd, "r");
+    if (!f)
         return false;
-    link[n] = '\0';
 
-    const char *drv = strrchr(link, '/');
-    drv = drv ? drv + 1 : link;
-
-    static const char *const ax_drivers[] = {
-        "aicwf_sdio", "aic8800", "mt7921e", "mt7921s", "mt7921u",
-        "iwlwifi", "rtw_8822ce", "rtw_8822be", "rtw_8822cs",
-        "ath11k", "wfx", "rtw89",
-    };
-    for (size_t i = 0; i < sizeof(ax_drivers) / sizeof(ax_drivers[0]); i++)
-        if (strcmp(drv, ax_drivers[i]) == 0)
-            return true;
-    return false;
+    char line[256];
+    bool ax = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, "HE-MCS") || strstr(line, "HE PHY") ||
+            strstr(line, "tx bitrate: ...HE")) {
+            ax = true;
+            break;
+        }
+    }
+    pclose(f);
+    return ax;
 }
 
 /* Hay modem/red movil activa? (wwan0, rmnet0, usb0... con operstate=up) */
