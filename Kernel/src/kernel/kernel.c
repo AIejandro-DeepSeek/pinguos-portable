@@ -23,6 +23,9 @@
 #include "boot.h"
 #include "ui_splash.h"
 #include "lockscreen.h"
+#include "po_sleep.h"
+#include "po_guard.h"
+#include "term.h"
 void po_lockscreen_update_time(void);
 uint32_t lv_timer_handler(void);
 
@@ -159,7 +162,9 @@ int po_kernel_init(po_kernel_t *k)
 
     /* 3. Boot splash estilo BIOS + display */
     {
-        po_display_t disp;
+        /* el display debe sobrevivir a esta funcion: LVGL lo usa despues
+         * (un puntero a una variable de pila se corrompe al salir) */
+        static po_display_t disp;
         memset(&disp, 0, sizeof(disp));
         int r = po_display_init(&disp);
         if (r != PO_OK) {
@@ -251,6 +256,9 @@ int po_kernel_init(po_kernel_t *k)
 
                 /* --- Pantalla de bloqueo (despues del boot logo) --- */
                 po_lockscreen_show(&disp);
+
+                /* diagnostico opcional: terminal + nmtui al arrancar */
+                po_term_selftest();
             }
         }
     }
@@ -266,6 +274,14 @@ int po_kernel_init(po_kernel_t *k)
  *  - Arranca los servicios internos (monitor RAM, monitor CPU, watchdog)
  *  - Mantiene un tick periódico de supervisión
  * ------------------------------------------------------------------------- */
+static volatile sig_atomic_t g_kernel_stop = 0;
+
+/* main.c consulta esto para saber si le han pedido parar (SIGTERM/SIGINT). */
+bool po_kernel_stop_requested(void)
+{
+    return g_kernel_stop != 0;
+}
+
 void po_kernel_run(po_kernel_t *k)
 {
     if (!k->initialized) {
@@ -282,12 +298,15 @@ void po_kernel_run(po_kernel_t *k)
     po_mem_start_monitor();
     po_cpu_start_monitor();
     po_wdt_start();
+    po_sleep_init();       /* apagado automatico de pantalla + doble toque */
+    po_sleep_selftest();   /* diagnostico por variable de entorno (normal: no) */
+    po_guard_init();       /* aislamiento de fallos/cuelgues de las apps */
 
     k->running = true;
     k->last_tick_ms = po_kernel_uptime_ms();
 
     /* tick de supervisión del kernel */
-    while (k->running) {
+    while (k->running && !g_kernel_stop) {
         uint64_t now = po_kernel_uptime_ms();
         uint64_t elapsed = now - k->last_tick_ms;
 
@@ -296,12 +315,23 @@ void po_kernel_run(po_kernel_t *k)
                    (unsigned long long)elapsed);
         }
         k->last_tick_ms = now;
-        po_lockscreen_update_time();
+        if (!po_sleep_is_off())
+            po_lockscreen_update_time();
         for (int i = 0; i < 25; i++) {
-            lv_timer_handler();
+            /* cada iteracion de la interfaz va protegida: si una app se
+             * cuelga o revienta, se cierra la app y el sistema sigue */
+            if (po_guard_begin()) {
+                lv_timer_handler();
+                po_guard_end();
+            } else {
+                po_guard_recover();
+            }
             po_sleep_ms(10);
         }
     }
+
+    po_log(PO_LOG_WARN, 0, "Bucle del kernel terminado (parada=%d)",
+           (int)g_kernel_stop);
 }
 
 /* ---------------------------------------------------------------------------
@@ -309,8 +339,6 @@ void po_kernel_run(po_kernel_t *k)
  *  Registra señales propias y ejecuta init + run. Solo retorna cuando se le
  *  pide apagar (SIGTERM/SIGINT) o ante un fallo irrecuperable de init.
  * ------------------------------------------------------------------------- */
-static volatile sig_atomic_t g_kernel_stop = 0;
-
 static void kernel_signal_handler(int sig)
 {
     (void)sig;

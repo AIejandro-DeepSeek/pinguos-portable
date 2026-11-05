@@ -13,15 +13,9 @@
 #include <unistd.h>
 
 #include "pinguos.h"
+#include "kernel/kernel.h"
 
-/* señal de apagado/parada para hacer shutdown ordenado */
-static volatile sig_atomic_t g_stop = 0;
 
-static void on_signal(int sig)
-{
-    (void)sig;
-    g_stop = 1;
-}
 
 int main(int argc, char **argv)
 {
@@ -29,22 +23,19 @@ int main(int argc, char **argv)
     (void)argv;
 
     /* ---- 1. Preparar señales de control -------------------------------- */
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_signal;
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT,  &sa, NULL);
+    /* SIGTERM/SIGINT los instala el kernel (kernel_signal_handler): asi el
+     * aviso de parada no se pierde al re-arrancar el kernel. */
     signal(SIGPIPE, SIG_IGN);
 
     /* ---- 2. Bucle de arranque con reintentos (nunca morir) --------------
      *  Si el kernel interno falla en la inicialización de un módulo NO
      *  crítico, se registra el error y se degrada en lugar de abortar.
      *  El kernel solo se detiene ante una señal externa.                  */
-    while (!g_stop) {
+    while (!po_kernel_stop_requested()) {
         po_kernel_start();
 
         /* si el kernel retorna sin que nos detengan, esperamos y reintentamos */
-        if (!g_stop) {
+        if (!po_kernel_stop_requested()) {
             fprintf(stderr, "[PinguOS] kernel detenido, reiniciando en 5s...\n");
             sleep(5);
         }

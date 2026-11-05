@@ -5,6 +5,8 @@
  */
 #include "ui_splash.h"
 #include "assets/logo.h"
+#include "po_input.h"
+#include "po_sleep.h"
 
 #include <lvgl.h>
 #include <stdio.h>
@@ -47,8 +49,13 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
 {
     (void)drv;
     po_display_t *d = s_disp;
-    if (!d || !d->fb)
+
+    /* Con la pantalla apagada no se escribe en el framebuffer: ahorra trabajo
+     * y evita tocar un mapeo que el kernel puede haber liberado (SIGBUS). */
+    if (po_sleep_is_off() || !d || !d->fb) {
+        lv_disp_flush_ready(drv);
         return;
+    }
 
     const int32_t w = area->x2 - area->x1 + 1;
     const int32_t h = area->y2 - area->y1 + 1;
@@ -82,6 +89,8 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
             }
         }
     }
+    /* el búfer en RAM se vuelca al framebuffer real (pwrite, sin SIGBUS) */
+    po_display_flush(d);
     lv_disp_flush_ready(drv);
 }
 
@@ -103,6 +112,10 @@ static int lvgl_init(po_display_t *disp)
     s_disp_drv.flush_cb = flush_cb;
     s_disp_drv.draw_buf = &s_draw_buf;
     lv_disp_drv_register(&s_disp_drv);
+
+    /* Entrada tactil: se registra como indev de LVGL. Si no hay touch (o no
+     * se puede abrir /dev/input/eventN) la UI sigue funcionando igual. */
+    po_input_init();
 
     s_lvgl_up = true;
     return PO_OK;

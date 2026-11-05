@@ -204,6 +204,7 @@ int  po_display_clear(po_display_t *disp, uint32_t color);
 int  po_display_flush(po_display_t *disp);
 int  po_display_dsi_prepare(po_display_t *disp);
 int  po_display_backlight_set(int percent);
+int  po_display_sleep(bool off);
 int  po_display_test_pattern(po_display_t *disp);
 
 /* ===========================================================================

@@ -9,8 +9,10 @@ CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
 CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen
 CFLAGS   += -I../OS/UI/lvgl
 CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen
+CFLAGS   += -I../OS/Gui/statusbar -I../OS/Gui/home
+CFLAGS   += -I../OS/Apps/remote -I../OS/Apps/term -I../OS/UI/lvgl/src/extra/libs/sjpg
 CFLAGS   += $(shell $(PKGCONF) --cflags libdrm 2>/dev/null)
-LDFLAGS  := -pthread -lrt -lm
+LDFLAGS  := -pthread -lrt -lm -lutil
 LDFLAGS  += $(shell $(PKGCONF) --libs libdrm 2>/dev/null)
 
 BIN      := build/pinguos-kernel
@@ -26,7 +28,14 @@ SRCS := \
 	../OS/Boot/boot.c \
 	../OS/Boot/splash.c \
 	../OS/UI/ui_splash.c \
+	../OS/UI/po_input.c \
+	../OS/UI/po_sleep.c \
+	../OS/UI/po_guard.c \
+	../OS/Gui/statusbar/statusbar.c \
+	../OS/Gui/home/home.c \
 	../OS/Gui/lockscreen/lockscreen.c ../OS/Gui/lockscreen/wallpaper_data.c \
+	../OS/Apps/remote/remote.c \
+	../OS/Apps/term/term.c \
 	src/core/memory.c \
 	src/core/cpu.c \
 	src/core/watchdog.c \

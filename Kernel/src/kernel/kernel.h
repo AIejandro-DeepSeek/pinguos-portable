@@ -28,6 +28,9 @@ int po_kernel_init(po_kernel_t *k);
 /* bucle principal del kernel (prioridad alta); no retorna hasta apagado */
 void po_kernel_run(po_kernel_t *k);
 
+/* main.c consulta si le han pedido parar (SIGTERM/SIGINT). */
+bool po_kernel_stop_requested(void);
+
 /* ajusta la prioridad Linux del proceso actual */
 int po_kernel_set_priority_kernel(void);
 int po_kernel_set_priority_service(void);

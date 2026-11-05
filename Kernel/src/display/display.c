@@ -39,6 +39,9 @@
 
 #include "pinguos.h"
 
+/* display en uso (para re-mapear el framebuffer al apagar/encender) */
+static po_display_t *s_self = NULL;
+
 /* ---------------------------------------------------------------------------
  *  Utilidades sysfs (para el backlight)
  * ------------------------------------------------------------------------- */
@@ -140,12 +143,14 @@ static int fbdev_open(po_display_t *d)
     snprintf(d->connector_name, sizeof(d->connector_name),
              "fbdev:%s", fi.id);
 
-    /* los buffers de la DSI suelen ser RGB565 (16 bpp) o RGBA (32) */
-    void *fb = mmap(NULL, d->fb_size, PROT_READ | PROT_WRITE,
-                    MAP_SHARED, fd, 0);
-    if (fb == MAP_FAILED) {
+    /* NO se usa mmap sobre /dev/fb0: con rockchipdrmfb cualquier cambio de
+     * estado del panel invalida las paginas y escribir provoca SIGBUS que
+     * mata el proceso. Se dibuja en un buffer en RAM y se vuelca con
+     * pwrite(), que devuelve error en vez de matar el proceso. */
+    void *fb = calloc(1, d->fb_size);
+    if (!fb) {
         close(fd);
-        return PO_ERR_IO;
+        return PO_ERR_NOMEM;
     }
     d->fb = fb;
     d->present = true;
@@ -156,18 +161,26 @@ static int fbdev_flush(po_display_t *d)
 {
     if (!d || d->fd < 0) return PO_ERR_INVALID;
 
-    /* esperar vsync si el driver lo soporta; si no, es no-op */
-    int dummy = 0;
-    if (ioctl(d->fd, FBIO_WAITFORVSYNC, &dummy) < 0) {
-        /* no es fatal: algunos drivers no lo implementan */
+    /* volcar el buffer en RAM al framebuffer con write en vez de mmap */
+    size_t left = d->fb_size;
+    const uint8_t *p = (const uint8_t *)d->fb;
+    off_t off = 0;
+    while (left > 0) {
+        ssize_t w = pwrite(d->fd, p, left, off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return PO_ERR_IO;
+        }
+        if (w == 0) break;
+        p += w; off += w; left -= (size_t)w;
     }
     return PO_OK;
 }
 
 static void fbdev_close(po_display_t *d)
 {
-    if (d->fb && d->fb != MAP_FAILED)
-        munmap(d->fb, d->fb_size);
+    if (d->fb)
+        free(d->fb);
     if (d->fd >= 0)
         close(d->fd);
     d->fb = NULL;
@@ -382,6 +395,7 @@ int po_display_init(po_display_t *d)
     if (!d) return PO_ERR_INVALID;
     memset(d, 0, sizeof(*d));
     d->fd = -1;
+    s_self = d;                 /* para el remapeo al apagar/encender */
 
     /* 1er intento: framebuffer (el camino más simple para LVGL) */
     if (fbdev_open(d) == PO_OK) {
@@ -442,6 +456,46 @@ int po_display_clear(po_display_t *d, uint32_t color)
         }
     }
     return PO_OK;
+}
+
+/* ---------------------------------------------------------------------------
+ *  Apagado/encendido del panel
+ *  Ni el fichero dpms de sysfs ni FBIOBLANK son seguros con rockchipdrmfb:
+ *  ambos dejan el controlador en un estado inconsistente y al despertar se
+ *  produce SIGBUS o directamente un kernel panic (bucle de reinicio).
+ *  La via segura es apagar solo el backlight por sysfs: el framebuffer y el
+ *  mapeo del driver no se tocan. El velo negro de LVGL oculta el contenido.
+ * ------------------------------------------------------------------------- */
+/* Con el backend por pwrite no hay mapeo que rehacer; solo se vuelca el
+ * contenido completo para que el panel vuelva a mostrar la imagen. */
+static void fbdev_remap(po_display_t *d)
+{
+    if (!d || d->backend != PO_DISP_FBDEV || d->fd < 0 || !d->fb)
+        return;
+    fbdev_flush(d);
+}
+
+int po_display_sleep(bool off)
+{
+    int rc = PO_ERR_NODEV;
+
+    /* IMPORTANTE: NO se usa FBIOBLANK. Con el driver rockchipdrmfb el
+     * FB_BLANK_POWERDOWN deja el controlador en un estado inconsistente y
+     * al volver FB_BLANK_UNBLANK el driver peta (SIGBUS / kernel panic) y el
+     * equipo entra en bucle de reinicio. Apagar solo el backlight por sysfs
+     * deja el framebuffer intacto y es seguro. El velo negro de LVGL ya
+     * oculta el contenido mientras la pantalla esta "apagada". */
+    if (po_display_backlight_set(off ? 0 : 100) == PO_OK)
+        rc = PO_OK;
+
+    /* con el backend por pwrite no hay mapeo que rehacer: solo se vuelca el
+     * contenido completo para que el panel muestre la imagen correcta. */
+    fbdev_remap(s_self);
+
+    if (off && rc != PO_OK)
+        po_log(PO_LOG_WARN, 0, "No se pudo apagar el panel (rc=%d)", rc);
+
+    return rc;
 }
 
 /* ---------------------------------------------------------------------------
