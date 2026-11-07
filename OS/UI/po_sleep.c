@@ -26,6 +26,9 @@
 #define PO_SLEEP_HOME_MS 60000u   /* pantalla de inicio (home) */
 #define PO_SLEEP_TAP_MS    700u   /* separacion maxima entre los dos toques */
 #define PO_SLEEP_TICK_MS   250u   /* cada cuanto se comprueba */
+#define PO_SLEEP_DIM_LEAD_MS 5000u /* se atenua 5 s antes de apagar */
+#define PO_SLEEP_DIM_OPA  LV_OPA_50 /* opacidad del aviso de atenuacion */
+#define PO_SLEEP_DIM_FADE_MS 800u  /* duracion del fundido de atenuacion */
 
 static lv_timer_t *s_tmr = NULL;
 static lv_obj_t   *s_veil = NULL;
@@ -36,6 +39,7 @@ static bool     s_tap_wait;     /* esperando el segundo toque */
 static bool     s_sleeping;     /* secuencia de apagado activa (fundiendo o ya apagada) */
 static bool     s_off;          /* panel APAGADO de verdad (solo tras terminar el fundido) */
 static bool     s_lock_on_wake; /* al despertar mostrar bloqueo (se apago estando en inicio) */
+static bool     s_dimmed;       /* pantalla atenuada como aviso previo al apagado */
 
 static uint32_t now_ms(void)
 {
@@ -110,7 +114,10 @@ static void veil_fade(int dir)
     lv_anim_set_time(&a, PO_SLEEP_FADE_MS);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     if (dir == 0) {
-        lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+        /* arrancar desde la opacidad actual: si la pantalla ya estaba
+         * atenuada como aviso, el fundido continua desde ahi (sin saltar). */
+        lv_opa_t cur = lv_obj_get_style_bg_opa(s_veil, 0);
+        lv_anim_set_values(&a, cur, LV_OPA_COVER);
         lv_anim_set_ready_cb(&a, fade_out_done);
     } else {
         /* arrancar desde la opacidad actual: si se despierta a mitad del
@@ -120,6 +127,59 @@ static void veil_fade(int dir)
         lv_anim_set_ready_cb(&a, fade_in_done);
     }
     lv_anim_start(&a);
+}
+
+/* Anima el velo hasta una opacidad objetivo concreta (para la atenuacion). */
+static void veil_anim_to(lv_opa_t target, uint32_t time_ms,
+                         lv_anim_ready_cb_t done)
+{
+    if (!s_veil || !lv_obj_is_valid(s_veil))
+        return;
+
+    lv_anim_del(s_veil, veil_opa_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_veil);
+    lv_anim_set_exec_cb(&a, veil_opa_cb);
+    lv_anim_set_time(&a, time_ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_opa_t cur = lv_obj_get_style_bg_opa(s_veil, 0);
+    lv_anim_set_values(&a, cur, target);
+    if (done)
+        lv_anim_set_ready_cb(&a, done);
+    lv_anim_start(&a);
+}
+
+static void undim_fade_done(lv_anim_t *a)
+{
+    (void)a;
+    veil_hide();
+}
+
+/* Atenua la pantalla como aviso previo al apagado automatico. */
+static void veil_dim(void)
+{
+    if (s_dimmed)
+        return;
+
+    s_dimmed = true;
+    veil_show();
+    lv_obj_move_foreground(s_veil);
+    veil_anim_to(PO_SLEEP_DIM_OPA, PO_SLEEP_DIM_FADE_MS, NULL);
+    po_log(PO_LOG_INFO, 0, "sleep: pantalla atenuada (aviso antes de apagar)");
+    lv_refr_now(NULL);
+}
+
+/* Cancela la atenuacion y vuelve a la normalidad (al tocar la pantalla). */
+static void veil_undim(void)
+{
+    if (!s_dimmed)
+        return;
+
+    s_dimmed = false;
+    if (s_veil && lv_obj_is_valid(s_veil))
+        veil_anim_to(LV_OPA_TRANSP, PO_SLEEP_DIM_FADE_MS, undim_fade_done);
+    po_log(PO_LOG_INFO, 0, "sleep: atenuacion cancelada por actividad");
 }
 
 void po_sleep_now(void)
@@ -132,6 +192,7 @@ void po_sleep_now(void)
      * terminar el fundido (fade_out_done) se marca s_off = true y se blankea. */
     s_sleeping = true;
     s_tap_wait = false;
+    s_dimmed   = false;   /* el velo ya no es "aviso", ahora se apaga */
 
     /* Si el apagado ocurre estando en la pantalla de inicio, al volver a
      * encender hay que mostrar la pantalla de bloqueo (no regresar directo
@@ -155,6 +216,7 @@ void po_sleep_wake(void)
     s_sleeping = false;
     s_off      = false;
     s_tap_wait = false;
+    s_dimmed   = false;
     s_last_ms  = now_ms();
 
     /* el panel se enciende de inmediato y el velo funde a transparente */
@@ -187,8 +249,14 @@ void po_sleep_wake(void)
 
 void po_sleep_activity(void)
 {
-    if (!s_sleeping)
-        s_last_ms = now_ms();
+    if (s_sleeping)
+        return;
+
+    s_last_ms = now_ms();
+
+    /* si la pantalla ya se estaba atenuando como aviso, se cancela */
+    if (s_dimmed)
+        veil_undim();
 }
 
 void po_sleep_tap(void)
@@ -198,6 +266,9 @@ void po_sleep_tap(void)
     if (!s_sleeping) {
         s_last_ms  = t;
         s_tap_wait = false;
+        /* toque durante el aviso de atenuacion: vuelve a la normalidad */
+        if (s_dimmed)
+            veil_undim();
         return;
     }
 
@@ -238,11 +309,24 @@ static void sleep_tick(lv_timer_t *t)
         timeout = 0;      /* una app abierta (terminal/escritorio): no apagar */
 
     if (timeout == 0) {
+        /* una app abierta: si habia atenuacion de aviso, se cancela */
+        if (s_dimmed)
+            veil_undim();
         s_last_ms = now_ms();
         return;
     }
 
-    if (now_ms() - s_last_ms >= timeout)
+    const uint32_t elapsed = now_ms() - s_last_ms;
+    const uint32_t dim_start = (timeout > PO_SLEEP_DIM_LEAD_MS)
+                               ? (timeout - PO_SLEEP_DIM_LEAD_MS)
+                               : 0;
+
+    /* aviso: atenuar la pantalla unos segundos antes del apagado */
+    if (elapsed >= dim_start && !s_dimmed)
+        veil_dim();
+
+    /* apagar de verdad al cumplirse el tiempo completo */
+    if (elapsed >= timeout)
         po_sleep_now();
 }
 
@@ -255,7 +339,7 @@ void po_sleep_init(void)
 
     po_log(PO_LOG_INFO, 0,
            "Pantalla: apagado automatico a los 15 s (bloqueo) / 60 s (inicio),"
-           " doble toque para despertar");
+           " atenuacion de aviso 5 s antes y doble toque para despertar");
 }
 
 /* Autotest (diagnostico): con PINGUOS_SLEEP_TEST=1 se apaga y enciende la
