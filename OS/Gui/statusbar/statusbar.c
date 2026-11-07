@@ -28,6 +28,10 @@
 #include "assets/icons/icon_wifi_1.h"
 #include "assets/icons/icon_wifi_0.h"
 #include "assets/icons/icon_wifi_6.h"
+#include "assets/icons/icon_wifi6_3.h"
+#include "assets/icons/icon_wifi6_2.h"
+#include "assets/icons/icon_wifi6_1.h"
+#include "assets/icons/icon_wifi6_0.h"
 #include "assets/icons/icon_wifi_off.h"
 #include "assets/icons/icon_batt_empty.h"
 
@@ -118,10 +122,18 @@ static int sb_wifi_bars(void)
 
 static const lv_img_dsc_t *sb_wifi_dsc(int bars, bool wifi6)
 {
-    /* WiFi 6: mismo glifo lleno pero con el "6" en la esquina. Solo tiene
-     * sentido con conexion; si no, los iconos normales por intensidad. */
-    if (bars >= 1 && wifi6)
-        return &po_icon_wifi_6;
+    /* En una red WiFi 6 (802.11ax) se usan los iconos con el "6"; la
+     * intensidad se refleja igual que en los normales (0..4 barras). */
+    if (wifi6) {
+        switch (bars) {
+        case 4:  return &po_icon_wifi_6;
+        case 3:  return &po_icon_wifi6_3;
+        case 2:  return &po_icon_wifi6_2;
+        case 1:  return &po_icon_wifi6_1;
+        case 0:  return &po_icon_wifi6_0;
+        default: return &po_icon_wifi_off;
+        }
+    }
 
     switch (bars) {
     case 4:  return &po_icon_wifi_full;
