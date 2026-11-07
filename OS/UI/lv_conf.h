@@ -74,7 +74,10 @@
 #define LV_MEM_BUF_MAX_NUM 16
 
 /*Use the standard `memcpy` and `memset` instead of LVGL's own functions. (Might or might not be faster).*/
-#define LV_MEMCPY_MEMSET_STD 0
+/* 1: usa memcpy/memset de glibc. En aarch64 glibc los tiene vectorizados con
+ * NEON (128 bits), mucho mas rapidos que el bucle byte a byte de LVGL. Es una
+ * de las optimizaciones de mas impacto para el rasterizado en CPU. */
+#define LV_MEMCPY_MEMSET_STD 1
 
 /*====================
    HAL SETTINGS
@@ -119,7 +122,10 @@
     /*Allow buffering some shadow calculation.
     *LV_SHADOW_CACHE_SIZE is the max. shadow size to buffer, where shadow size is `shadow_width + radius`
     *Caching has LV_SHADOW_CACHE_SIZE^2 RAM cost*/
-    #define LV_SHADOW_CACHE_SIZE 0
+    /* Con cache de sombras LVGL no recalcula la sombra de cada widget en cada
+     * frame. 128 px de lado = 16 KB de cache: barato y ahorra mucho CPU en
+     * sombras repetidas (statusbar, tarjetas, velo del lockscreen). */
+    #define LV_SHADOW_CACHE_SIZE 128
 
     /* Set number of maximally cached circle data.
     * The circumference of 1/4 circle are saved for anti-aliasing

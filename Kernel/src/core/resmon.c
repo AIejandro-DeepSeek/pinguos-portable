@@ -41,10 +41,14 @@
 #define PO_RAM_BROWSER_MB     1400
 #define PO_RAM_NORMAL_MB      1024
 
-#define PO_FREQ_MIN_KHZ       408000   /* 408 MHz: reposo                     */
-#define PO_FREQ_APP_LOW_KHZ   600000
-#define PO_FREQ_APP_MED_KHZ   800000
-#define PO_FREQ_ANIM_KHZ     1000000   /* 1 GHz: animaciones de LVGL          */
+#define PO_FREQ_MIN_KHZ       408000   /* 408 MHz: reposo (escalon real)       */
+#define PO_FREQ_APP_LOW_KHZ   600000   /* 600 MHz: terminal                    */
+#define PO_FREQ_APP_MED_KHZ   816000   /* 816 MHz: escritorio remoto           */
+#define PO_FREQ_ANIM_KHZ     1104000   /* 1.1 GHz: animaciones de LVGL         */
+/* Nota: el RK3566 no tiene escalon de 1 GHz. Su tabla real es
+ * 408 / 600 / 816 / 1104 / 1416 / 1608 / 1800 MHz. Los perfiles de arriba
+ * coinciden con escalones reales; ademas cpu_apply() los ajusta con
+ * nearest_step() para no depender de estos valores en otros SoC. */
 
 /* --- Registro de apps ------------------------------------------------------ */
 typedef struct {
@@ -140,6 +144,41 @@ static const char *cpufreq_dir(void)
  * frecuencia real es scaling_max_freq sin esperar muestras del scheduler. */
 static bool s_fast_gov;
 
+/* ---------------------------------------------------------------------------
+ *  Escalones de frecuencia reales del SoC
+ *
+ *  El RK3566 NO tiene un escalon de 1 GHz: su tabla es
+ *      408 600 816 1104 1416 1608 1800 MHz
+ *  Si se le pide 1000000 kHz el governor "performance" no puede cumplirlo y
+ *  se queda en el escalon inferior (816 MHz), asi que el perfil de animacion
+ *  se quedaba corto. Para no depender de valores cableados se lee
+ *  scaling_available_frequencies y se elige el escalon mas cercano.
+ * ------------------------------------------------------------------------- */
+#define PO_MAX_FREQ_STEPS 16
+static uint32_t s_steps[PO_MAX_FREQ_STEPS];
+static int      s_nsteps;
+
+/* Devuelve el escalon disponible mas cercano a freq_khz (el mas alto que no
+ * supere el objetivo si existe, para no pasarse del presupuesto termico). */
+static uint32_t nearest_step(uint32_t freq_khz)
+{
+    if (s_nsteps <= 0) return freq_khz;          /* sin tabla: tal cual */
+
+    uint32_t best = s_steps[0];
+    uint32_t best_d = (best > freq_khz) ? (best - freq_khz) : (freq_khz - best);
+
+    for (int i = 1; i < s_nsteps; i++) {
+        uint32_t f = s_steps[i];
+        uint32_t d = (f > freq_khz) ? (f - freq_khz) : (freq_khz - f);
+        /* preferir no pasarse del objetivo: a igualdad gana el inferior */
+        if (d < best_d || (d == best_d && f <= freq_khz)) {
+            best = f;
+            best_d = d;
+        }
+    }
+    return best;
+}
+
 /* Aplica el perfil de CPU. thermal_limited: no tocar el tope (manda el termico).
  *
  * Por que "performance": el ROCK 3C tiene 4x Cortex-A55 y un governor
@@ -165,6 +204,12 @@ static void cpu_apply(po_cpu_profile_t p, bool thermal_limited)
     case PO_CPU_PERF:    mn = s_floor_khz;  mx = nominal;                    break;
     }
     if (mx > nominal) mx = nominal;
+    if (mn > mx) mn = mx;
+
+    /* Ajustar al escalon REAL del SoC: pedir una frecuencia que no existe deja
+     * al governor en el escalon inferior y el perfil se queda corto. */
+    mx = nearest_step(mx);
+    mn = nearest_step(mn);
     if (mn > mx) mn = mx;
 
     char path[192];
@@ -217,6 +262,58 @@ void po_resmon_fast_governor(bool on)
             if (write_str(path, govs[i]) == 0) break;
         s_fast_gov = false;
     }
+}
+
+/* ---------------------------------------------------------------------------
+ *  Rendimiento para el arranque (splash animado)
+ *
+ *  Se llama al principio de po_kernel_init(), cuando po_resmon AUN NO existe.
+ *  Por eso no puede usar s_nsteps ni s_fast_gov (aun sin inicializar): lee la
+ *  tabla de escalones aqui mismo y elige uno alto pero sin llegar al maximo
+ *  (no tiene sentido calentar el SoC al maximo para animar un logo).
+ * ------------------------------------------------------------------------- */
+void po_resmon_boot_boost_cpu(void)
+{
+    const char *base = cpufreq_dir();
+    if (!base) return;
+
+    char path[192];
+
+    /* 1. Governor "performance": obedece scaling_max_freq al instante. */
+    snprintf(path, sizeof(path), "%s/scaling_governor", base);
+    bool fast = (write_str(path, "performance") == 0);
+
+    /* 2. Escalones reales del SoC. RK3566: 408 600 816 1104 1416 1608 1800. */
+    uint32_t steps[PO_MAX_FREQ_STEPS];
+    int n = 0;
+    snprintf(path, sizeof(path), "%s/scaling_available_frequencies", base);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        long v = 0;
+        while (n < PO_MAX_FREQ_STEPS && fscanf(f, "%ld", &v) == 1 && v > 0)
+            steps[n++] = (uint32_t)v;
+        fclose(f);
+    }
+
+    uint32_t target;
+    if (n > 0) {
+        /* dos escalones por debajo del maximo (1800 -> 1416), que es donde
+         * empieza a notarse "rapido" sin disparar el consumo */
+        int idx = (n >= 3) ? (n - 3) : (n - 1);
+        target = steps[idx];
+        snprintf(path, sizeof(path), "%s/scaling_min_freq", base);
+        write_u32(path, steps[0]);
+    } else {
+        target = 1104000;   /* sin tabla: valor tipico del RK3566 */
+    }
+    if (fast) {
+        snprintf(path, sizeof(path), "%s/scaling_max_freq", base);
+        write_u32(path, target);
+    }
+
+    po_log(PO_LOG_INFO, 0,
+           "Arranque: CPU al %u kHz para el splash (%s)", target,
+           fast ? "governor performance" : "sin privilegios");
 }
 
 /* --- Escaneo de /proc: proceso que mas consume ---------------------------- */
@@ -352,6 +449,22 @@ int po_resmon_init(void)
         snprintf(p, sizeof(p), "%s/scaling_min_freq", base);
         v = 0;
         if (read_u32(p, &v) == 0 && v) s_floor_khz = v;
+
+        /* Tabla de escalones reales del SoC (RK3566: 408..1800 MHz, sin 1 GHz) */
+        s_nsteps = 0;
+        snprintf(p, sizeof(p), "%s/scaling_available_frequencies", base);
+        FILE *ft = fopen(p, "r");
+        if (ft) {
+            long f = 0;
+            while (s_nsteps < PO_MAX_FREQ_STEPS &&
+                   fscanf(ft, "%ld", &f) == 1 && f > 0)
+                s_steps[s_nsteps++] = (uint32_t)f;
+            fclose(ft);
+        }
+        if (s_nsteps > 0)
+            po_log(PO_LOG_INFO, 0, "resmon: %d escalones de frecuencia reales"
+                   " (%u..%u kHz)", s_nsteps, s_steps[0],
+                   s_steps[s_nsteps - 1]);
 
         /* gobernador dinamico si existe; si no, dejamos el que haya.
          * po_resmon_fast_governor(true) lo cambia a "performance" al arrancar

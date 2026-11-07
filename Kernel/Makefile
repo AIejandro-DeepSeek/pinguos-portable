@@ -6,6 +6,20 @@
 CC       ?= gcc
 PKGCONF  := pkg-config
 CFLAGS   ?= -std=gnu11 -O2 -Wall -Wextra -Wno-unused-parameter
+
+# --- Optimizacion para el SoC real ------------------------------------------
+# El ROCK 3C lleva 4x Cortex-A55 (ARMv8.2-A) con NEON. Por defecto gcc compila
+# para "armv8-a generic", que NO usa NEON ni las instrucciones A55. El coste
+# de rasterizado de LVGL en CPU baja mucho con NEON (memcpy/memset/fill en
+# 128 bits) y con -O3. Solo se activa en aarch64: en otra arquitectura se
+# queda el CFLAGS por defecto.
+UNAME_M := $(shell uname -m)
+ifeq ($(UNAME_M),aarch64)
+  ARCH_FLAGS := -O3 -mcpu=cortex-a55 -mtune=cortex-a55 -ftree-vectorize
+else
+  ARCH_FLAGS :=
+endif
+CFLAGS   += $(ARCH_FLAGS)
 CFLAGS   += -pthread -Iinclude -Isrc -I../OS/Boot -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen
 CFLAGS   += -I../OS/UI/lvgl
 CFLAGS   += -DLV_CONF_INCLUDE_SIMPLE -I../OS/UI -I../OS/Gui -I../OS/Gui/lockscreen

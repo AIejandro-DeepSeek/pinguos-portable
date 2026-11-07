@@ -93,6 +93,12 @@ void po_resmon_cpu_auto(void);
  * on=true aplica "performance"; on=false vuelve a "schedutil". */
 void po_resmon_fast_governor(bool on);
 
+/* Pone la CPU en modo rendimiento para el arranque (splash animado).
+ * Se llama al principio de po_kernel_init(), ANTES de que exista po_resmon,
+ * porque si no el splash de 5.5 s se dibuja a 408 MHz y se ve trabado.
+ * Deja el governor en "performance" y el tope en el escalon de ~1.1 GHz. */
+void po_resmon_boot_boost_cpu(void);
+
 /* Vuelca un resumen del estado de recursos al log. */
 void po_resmon_report(void);
 

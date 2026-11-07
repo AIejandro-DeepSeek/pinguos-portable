@@ -146,6 +146,14 @@ int po_kernel_init(po_kernel_t *k)
     k->running    = true;
     k->initialized = true;
 
+    /* 0. CPU a "performance" ANTES de dibujar nada: el splash animado dura
+     * ~5.5 s y se dibuja aqui, en po_kernel_init(), mucho antes de que exista
+     * po_resmon (que se inicializa en po_kernel_run). Si no se hace esto el
+     * arranque entero se pinta a 408 MHz y se ve trabado. Se fija tambien el
+     * tope a 1.1 GHz (el escalon real mas cercano del RK3566) para el splash;
+     * resmon recalculara el perfil definitivo en cuanto arranque. */
+    po_resmon_boot_boost_cpu();
+
     /* 1. NVS + logger (lo más temprano posible) */
     g_nvs_ok = (init_nvs_log() == 0);
     if (!g_nvs_ok) {
@@ -331,30 +339,33 @@ void po_kernel_run(po_kernel_t *k)
         for (int i = 0; i < 25; i++) {
             /* cada iteracion de la interfaz va protegida: si una app se
              * cuelga o revienta, se cierra la app y el sistema sigue */
+            uint32_t next_ms = 10;
             if (po_guard_begin()) {
-                lv_timer_handler();
+                next_ms = lv_timer_handler();
                 po_resmon_process_pending();   /* suspende apps fuera de RAM */
-
-                /* Latido de animacion: si LVGL tiene animaciones vivas se
-                 * sostiene el perfil de 1 GHz. Se consulta DESPUES de
-                 * lv_timer_handler (que es quien avanza las animaciones) y en
-                 * cada frame, no solo al arrancarlas. */
-                if (lv_anim_count_running() > 0)
-                    po_resmon_cpu_anim();
-
                 po_guard_end();
             } else {
                 po_guard_recover();
             }
+
+            /* Latido de animacion: si LVGL tiene animaciones vivas se sostiene
+             * el perfil de rendimiento. Va FUERA de la seccion protegida para
+             * que se ejecute tambien cuando po_guard_begin() falla. */
+            if (lv_anim_count_running() > 0)
+                po_resmon_cpu_anim();
 
             /* Politica de CPU dentro del bucle: asi el cambio de frecuencia
              * reacciona con <= 250 ms de latencia en vez de esperar al final
              * de los 250 ms. po_resmon_cpu_auto() se autolimita a 2 Hz. */
             po_resmon_cpu_auto();
 
-            /* Con animacion viva se refresca a 60 fps (16 ms); en reposo se
-             * deja el tick lento para no gastar CPU. */
-            po_sleep_ms(po_resmon_anim_active() ? 4 : 10);
+            /* Respetar el tiempo que pide LVGL (hasta 16 ms con animacion).
+             * Antes se dormia un valor FIJO de 4 o 10 ms, asi que el frame
+             * podia tardar 10 ms + el tiempo de dibujo y perder el ritmo. */
+            uint32_t cap = po_resmon_anim_active() ? 16u : 30u;
+            if (next_ms == 0 || next_ms > cap)
+                next_ms = cap;
+            po_sleep_ms(next_ms);
         }
 
         /* politica de CPU segun actividad/app en primer plano, y reporte

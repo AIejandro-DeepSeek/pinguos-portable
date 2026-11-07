@@ -202,6 +202,14 @@ int  po_display_init(po_display_t *disp);
 int  po_display_close(po_display_t *disp);
 int  po_display_clear(po_display_t *disp, uint32_t color);
 int  po_display_flush(po_display_t *disp);
+
+/* Volcar SOLO el rectangulo indicado del buffer en RAM al framebuffer real.
+ * Escribir el framebuffer completo cuesta ~15 ms en el ROCK 3C (105 MB/s),
+ * asi que hacerlo en cada flush_cb de LVGL limita la UI a ~6 fps. Con el
+ * rectangulo sucio el coste es proporcional al area dibujada.
+ * x1/y1/x2/y2 son inclusivos; se recortan contra el tamano del panel. */
+int  po_display_flush_rect(po_display_t *disp, int32_t x1, int32_t y1,
+                           int32_t x2, int32_t y2);
 int  po_display_dsi_prepare(po_display_t *disp);
 int  po_display_backlight_set(int percent);
 int  po_display_sleep(bool off);
