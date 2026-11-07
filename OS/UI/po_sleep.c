@@ -40,7 +40,8 @@ static uint32_t now_ms(void)
     return (uint32_t)lv_tick_get();
 }
 
-/* Velo negro a pantalla completa en la capa superior (respaldo visual). */
+/* Velo negro a pantalla completa en la capa superior (respaldo visual).
+ * Arranca transparente: lo cubre la animacion del fundido. */
 static void veil_show(void)
 {
     if (s_veil && lv_obj_is_valid(s_veil)) {
@@ -52,7 +53,7 @@ static void veil_show(void)
     lv_obj_remove_style_all(s_veil);
     lv_obj_set_size(s_veil, lv_pct(100), lv_pct(100));
     lv_obj_set_style_bg_color(s_veil, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_veil, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(s_veil, LV_OPA_TRANSP, 0);
     lv_obj_set_style_radius(s_veil, 0, 0);
     lv_obj_clear_flag(s_veil, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_veil, LV_OBJ_FLAG_CLICKABLE);
@@ -65,6 +66,52 @@ static void veil_hide(void)
     s_veil = NULL;
 }
 
+#define PO_SLEEP_FADE_MS 600u   /* duracion del fundido de entrada/salida */
+
+static void veil_opa_cb(void *var, int32_t v)
+{
+    lv_obj_t *veil = (lv_obj_t *)var;
+    if (veil && lv_obj_is_valid(veil))
+        lv_obj_set_style_bg_opa(veil, (lv_opa_t)v, 0);
+}
+
+static void fade_out_done(lv_anim_t *a)
+{
+    (void)a;
+    /* el fundido termino: ahora si, apagar el panel de verdad */
+    po_display_sleep(true);
+    lv_refr_now(NULL);
+}
+
+static void fade_in_done(lv_anim_t *a)
+{
+    (void)a;
+    veil_hide();
+}
+
+/* dir: 0 = fundido a negro (apagar), 1 = fundido a transparente (despertar) */
+static void veil_fade(int dir)
+{
+    if (!s_veil || !lv_obj_is_valid(s_veil))
+        return;
+
+    lv_anim_del(s_veil, veil_opa_cb);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_veil);
+    lv_anim_set_exec_cb(&a, veil_opa_cb);
+    lv_anim_set_time(&a, PO_SLEEP_FADE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    if (dir == 0) {
+        lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+        lv_anim_set_ready_cb(&a, fade_out_done);
+    } else {
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_ready_cb(&a, fade_in_done);
+    }
+    lv_anim_start(&a);
+}
+
 void po_sleep_now(void)
 {
     if (s_off)
@@ -73,14 +120,11 @@ void po_sleep_now(void)
     s_off     = true;
     s_tap_wait = false;
 
-    const int rc = po_display_sleep(true);
+    /* fundido a negro; el panel se apaga solo cuando el fundido termina */
     veil_show();
+    lv_obj_move_foreground(s_veil);
+    veil_fade(0);
     lv_refr_now(NULL);
-
-    if (rc != PO_OK) {
-        po_log(PO_LOG_WARN, 0,
-               "No se pudo apagar el panel por DRM (%d): velo negro", rc);
-    }
 }
 
 void po_sleep_wake(void)
@@ -92,8 +136,15 @@ void po_sleep_wake(void)
     s_tap_wait = false;
     s_last_ms  = now_ms();
 
-    veil_hide();
+    /* el panel se enciende de inmediato y el velo funde a transparente */
     po_display_sleep(false);
+
+    if (s_veil && lv_obj_is_valid(s_veil)) {
+        lv_obj_move_foreground(s_veil);
+        veil_fade(1);
+    } else {
+        veil_hide();
+    }
 
     /* repintado completo: al volver el panel puede tener contenido viejo */
     lv_obj_invalidate(lv_scr_act());
