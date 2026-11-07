@@ -1,0 +1,21 @@
+ui(lockscreen): barra flotante con iconos, reloj grande y candado
+
+- Iconos convertidos a C (mascaras LV_IMG_CF_ALPHA_8BIT) en
+  OS/UI/assets/icons: candado, wifi, senal, bateria y los digitos del reloj.
+  Asi el dispositivo solo dibuja datos ya listos, sin decodificar PNG ni
+  cargar tipografias grandes en runtime.
+- Barra de estado flotante: rectangulo redondeado separado 12 px del borde,
+  con zona izquierda reservada para las 3 notificaciones mas recientes (vacia
+  por ahora) y a la derecha wifi, senal y bateria con el porcentaje encima
+  del icono. Se elimina el texto "PinguOS" de la barra.
+- Reloj dibujado con sprites de digito a 70 px de alto (mas del doble que el
+  font montserrat_48, el mayor que trae LVGL) y sin marco de fondo: la tarjeta
+  se sustituye por un atenuado general del 30 por ciento para dar contraste.
+- El candado del icono sustituye a la pildora "BLOQUEADO".
+- El porcentaje de bateria se lee de /sys/class/power_supply/*/capacity
+  cuando exista (MAX17043, BAT0...); si no hay bateria muestra "--%".
+- Se mantiene la fecha en espanol sin depender del locale.
+
+Ademas, en el Radxa se ha puesto la zona horaria correcta
+(timedatectl set-timezone America/Santiago): antes estaba en Etc/UTC y la
+lockscreen mostraba 3 horas de mas.

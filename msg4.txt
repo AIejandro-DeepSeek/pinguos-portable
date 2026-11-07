@@ -1,0 +1,16 @@
+ui(lockscreen): barra mas angosta, iconos mayores y bateria con el % dentro
+
+- Barra de estado de 44 px de alto con radio 14: mas angosta y con las
+  esquinas un poco menos redondeadas que antes.
+
+- Iconos de Wi-Fi y senal regenerados mas grandes (38x30 y 32x27).
+
+- La bateria se dibuja como contorno redondeado (48x26) con el porcentaje
+  DENTRO del contorno y su polo a la derecha. Ya no se usa la mascara
+  icon_battery.h en la lockscreen (se conserva como recurso).
+
+- Reloj sin huecos: los glifos se recortan horizontalmente a su tinta y todos
+  comparten la banda vertical de los digitos (herramienta nueva
+  tools_png2c/clock2c.py). Ahora se lee 18:45 en vez de 1 8 : 4 5.
+
+- La fecha se centra en la pantalla justo debajo del reloj.

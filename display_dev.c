@@ -1,0 +1,486 @@
+/*
+ * ============================================================================
+ *  PinguOS Portable - Módulo de pantalla (preparación para LVGL)
+ * ============================================================================
+ *  Dos backends:
+ *   1. fbdev  : /dev/fb0 (el driver rockchip crea el framebuffer cuando hay
+ *               una pantalla DSI/HDMI conectada y CONFIG_DRM_FBDEV_EMULATION)
+ *   2. DRM/KMS: /dev/dri/card0 vía libdrm (más potente, ideal para la DSI)
+ *
+ *  La pantalla queda inicializada y su buffer mapeado se expone en
+ *  po_display_t.fb para que LVGL dibuje directamente sobre él
+ *  (el driver lv_linux_fbdev o lv_linux_drm de LVGL usan exactamente esto).
+ *
+ *  Además se encarga del BACKLIGHT: en el panel DSI 4.3" (interfaz Raspberry
+ *  Pi, puente TC358762 + MCU) el brillo lo controla el MCU por I2C y el
+ *  driver rockpi_mcu lo expone en /sys/class/backlight. Si no se enciende,
+ *  la pantalla se ve NEGRA aunque el panel esté dibujando.
+ */
+#define _GNU_SOURCE
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <linux/fb.h>
+#include <linux/kd.h>
+
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+#include <libdrm/drm.h>
+#include <libdrm/drm_mode.h>
+
+#include "pinguos.h"
+
+/* ---------------------------------------------------------------------------
+ *  Utilidades sysfs (para el backlight)
+ * ------------------------------------------------------------------------- */
+static int disp_read_u32(const char *path, uint32_t *out)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return PO_ERR_IO;
+    long v = 0;
+    if (fscanf(f, "%ld", &v) != 1) { fclose(f); return PO_ERR_IO; }
+    fclose(f);
+    *out = (uint32_t)v;
+    return PO_OK;
+}
+
+static int disp_write_u32(const char *path, uint32_t val)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return PO_ERR_IO;
+    fprintf(f, "%u\n", val);
+    fclose(f);
+    return PO_OK;
+}
+
+/* ---------------------------------------------------------------------------
+ *  Backlight: enciende y ajusta el brillo del panel (0-100 %)
+ *  Recorre /sys/class/backlight/* y escribe el brillo proporcional a
+ *  max_brightness. Si no hay backlight en sysfs devuelve PO_ERR_NODEV
+ *  (no es fatal: puede que el panel no tenga backlight controlable).
+ * ------------------------------------------------------------------------- */
+int po_display_backlight_set(int percent)
+{
+    if (percent < 0)   percent = 0;
+    if (percent > 100) percent = 100;
+
+    DIR *d = opendir("/sys/class/backlight");
+    if (!d) return PO_ERR_NODEV;
+
+    int rc = PO_ERR_NODEV;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+
+        char path[128];
+        uint32_t max = 0;
+
+        snprintf(path, sizeof(path),
+                 "/sys/class/backlight/%s/max_brightness", e->d_name);
+        if (disp_read_u32(path, &max) != PO_OK || max == 0)
+            continue;
+
+        uint32_t val = (uint32_t)((uint64_t)max * (uint32_t)percent / 100u);
+        if (val == 0 && percent > 0) val = 1;   /* nunca 0 si piden >0 */
+
+        snprintf(path, sizeof(path),
+                 "/sys/class/backlight/%s/brightness", e->d_name);
+        if (disp_write_u32(path, val) == PO_OK) {
+            po_log(PO_LOG_INFO, 0, "Backlight %s: %d%% (%u/%u)",
+                   e->d_name, percent, val, max);
+            rc = PO_OK;
+        }
+    }
+    closedir(d);
+    return rc;
+}
+
+/* ---------------------------------------------------------------------------
+ *  fbdev backend
+ * ------------------------------------------------------------------------- */
+static int fbdev_open(po_display_t *d)
+{
+    int fd = open(PO_DISPLAY_FB_PATH, O_RDWR);
+    if (fd < 0)
+        return PO_ERR_NODEV;
+
+    struct fb_var_screeninfo vi;
+    struct fb_fix_screeninfo fi;
+
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &vi) < 0 ||
+        ioctl(fd, FBIOGET_FSCREENINFO, &fi) < 0) {
+        close(fd);
+        return PO_ERR_IO;
+    }
+
+    /* quitar la consola de texto del framebuffer (fbcon) para que LVGL
+     * dibuje sin interferencias: ponemos el terminal en modo gráfico */
+    int con_fd = open("/dev/tty0", O_RDWR | O_NOCTTY);
+    if (con_fd >= 0) {
+        ioctl(con_fd, KDSETMODE, KD_GRAPHICS);
+        close(con_fd);
+    }
+
+    d->backend       = PO_DISP_FBDEV;
+    d->fd            = fd;
+    d->width         = vi.xres;
+    d->height        = vi.yres;
+    d->bpp           = vi.bits_per_pixel;
+    d->pitch         = fi.line_length;
+    d->fb_size       = (size_t)d->pitch * d->height;
+    snprintf(d->connector_name, sizeof(d->connector_name),
+             "fbdev:%s", fi.id);
+
+    /* los buffers de la DSI suelen ser RGB565 (16 bpp) o RGBA (32) */
+    void *fb = mmap(NULL, d->fb_size, PROT_READ | PROT_WRITE,
+                    MAP_SHARED, fd, 0);
+    if (fb == MAP_FAILED) {
+        close(fd);
+        return PO_ERR_IO;
+    }
+    d->fb = fb;
+    d->present = true;
+    return PO_OK;
+}
+
+static int fbdev_flush(po_display_t *d)
+{
+    if (!d || d->fd < 0) return PO_ERR_INVALID;
+
+    /* esperar vsync si el driver lo soporta; si no, es no-op */
+    int dummy = 0;
+    if (ioctl(d->fd, FBIO_WAITFORVSYNC, &dummy) < 0) {
+        /* no es fatal: algunos drivers no lo implementan */
+    }
+    return PO_OK;
+}
+
+static void fbdev_close(po_display_t *d)
+{
+    if (d->fb && d->fb != MAP_FAILED)
+        munmap(d->fb, d->fb_size);
+    if (d->fd >= 0)
+        close(d->fd);
+    d->fb = NULL;
+    d->fd = -1;
+}
+
+
+/* ---------------------------------------------------------------------------
+ *  DRM/KMS backend (libdrm)
+ *  Busca el primer conector conectado (prefiere DSI, luego HDMI), crea un
+ *  dumb buffer, lo mapea y lo muestra a pantalla completa.
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    uint32_t connector_id;
+    uint32_t crtc_id;
+    uint32_t mode_blob_id;
+    uint32_t fb_id;
+    uint32_t handle;
+    uint32_t size;
+} drm_state_t;
+
+/* nombre legible del tipo de conector DRM */
+static const char *po_drm_conn_type_name(int type)
+{
+    switch (type) {
+        case DRM_MODE_CONNECTOR_DSI:    return "DSI";
+        case DRM_MODE_CONNECTOR_HDMIA:  return "HDMI-A";
+        case DRM_MODE_CONNECTOR_HDMIB:  return "HDMI-B";
+        case DRM_MODE_CONNECTOR_eDP:    return "eDP";
+        case DRM_MODE_CONNECTOR_LVDS:   return "LVDS";
+        case DRM_MODE_CONNECTOR_VGA:    return "VGA";
+        case DRM_MODE_CONNECTOR_DisplayPort: return "DP";
+        case DRM_MODE_CONNECTOR_TV:     return "TV";
+        default: return "unknown";
+    }
+}
+
+static int drm_find_connector(int fd, uint32_t *out_id, char *name, size_t nsz)
+{
+    drmModeRes *res = drmModeGetResources(fd);
+    if (!res) return PO_ERR_IO;
+
+    int found = -1;
+    /* preferencia de conexión: DSI primero, luego HDMI, luego cualquiera */
+    int best_prio = 0;
+
+    for (int i = 0; i < res->count_connectors; i++) {
+        uint32_t cid = res->connectors[i];
+        drmModeConnector *conn = drmModeGetConnector(fd, cid);
+        if (!conn) continue;
+
+        int prio = 0;
+        if (conn->connector_type == DRM_MODE_CONNECTOR_DSI) prio = 3;
+        else if (conn->connector_type == DRM_MODE_CONNECTOR_HDMIA) prio = 2;
+        else prio = 1;
+
+        if (conn->connection == DRM_MODE_CONNECTED && conn->count_modes > 0) {
+            if (prio > best_prio) {
+                best_prio = prio;
+                found = (int)cid;
+                if (name && nsz)
+                    snprintf(name, nsz, "%s-%d",
+                             po_drm_conn_type_name(conn->connector_type),
+                             conn->connector_type_id);
+            }
+        }
+        drmModeFreeConnector(conn);
+    }
+
+    drmModeFreeResources(res);
+    if (found < 0) return PO_ERR_NODEV;
+    *out_id = (uint32_t)found;
+    return PO_OK;
+}
+
+static int drm_open(po_display_t *d)
+{
+    int fd = open(PO_DISPLAY_DRM_PATH, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return PO_ERR_NODEV;
+
+    uint32_t conn_id = 0;
+    char cname[32] = "?";
+    if (drm_find_connector(fd, &conn_id, cname, sizeof(cname)) != PO_OK) {
+        close(fd);
+        return PO_ERR_NODEV;
+    }
+
+    drmModeConnector *conn = drmModeGetConnector(fd, conn_id);
+    if (!conn) { close(fd); return PO_ERR_IO; }
+
+    /* usar el primer modo disponible (el nativo de la pantalla) */
+    if (conn->count_modes == 0) {
+        drmModeFreeConnector(conn);
+        close(fd);
+        return PO_ERR_IO;
+    }
+    drmModeModeInfo *mode = &conn->modes[0];
+
+    drmModeEncoder *enc = drmModeGetEncoder(fd, conn->encoder_id);
+    if (!enc) { drmModeFreeConnector(conn); close(fd); return PO_ERR_IO; }
+
+    int32_t crtc_id = -1;
+    if (enc->crtc_id) {
+        crtc_id = enc->crtc_id;
+    } else {
+        /* buscar un CRTC compatible */
+        drmModeRes *res = drmModeGetResources(fd);
+        for (int i = 0; res && i < res->count_crtcs; i++) {
+            if (enc->possible_crtcs & (1u << i)) {
+                crtc_id = res->crtcs[i];
+                break;
+            }
+        }
+        if (res) drmModeFreeResources(res);
+    }
+    if (crtc_id < 0) {
+        drmModeFreeEncoder(enc);
+        drmModeFreeConnector(conn);
+        close(fd);
+        return PO_ERR_IO;
+    }
+    drmModeFreeEncoder(enc);
+    drmModeFreeConnector(conn);
+
+    /* ------------------------------------------------------------------
+     * crear dumb buffer del tamaño del modo y mapearlo
+     * ------------------------------------------------------------------ */
+    struct drm_mode_create_dumb create = {0};
+    create.width  = mode->hdisplay;
+    create.height = mode->vdisplay;
+    create.bpp    = 32;                 /* formato XRGB8888 para LVGL */
+    create.flags  = 0;
+
+    if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) < 0) {
+        close(fd);
+        return PO_ERR_IO;
+    }
+
+    struct drm_mode_map_dumb map = {0};
+    map.handle = create.handle;
+    if (drmIoctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map) < 0) {
+        close(fd);
+        return PO_ERR_IO;
+    }
+
+    size_t fb_size = (size_t)create.size;
+    void *fb = mmap(NULL, fb_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    fd, map.offset);
+    if (fb == MAP_FAILED) {
+        close(fd);
+        return PO_ERR_IO;
+    }
+
+    /* registrar el framebuffer en DRM */
+    uint32_t fb_id = 0;
+    if (drmModeAddFB(fd, mode->hdisplay, mode->vdisplay, 24, 32,
+                     create.pitch, create.handle, &fb_id) != 0) {
+        /* fallback RGB565 */
+        if (drmModeAddFB(fd, mode->hdisplay, mode->vdisplay, 16, 16,
+                         create.pitch, create.handle, &fb_id) != 0) {
+            munmap(fb, fb_size);
+            close(fd);
+            return PO_ERR_IO;
+        }
+    }
+
+    /* conectar CRTC -> conector con el modo elegido */
+    if (drmModeSetCrtc(fd, (uint32_t)crtc_id, fb_id, 0, 0,
+                       &conn_id, 1, mode) != 0) {
+        munmap(fb, fb_size);
+        close(fd);
+        return PO_ERR_IO;
+    }
+
+    /* estado interno del backend */
+    drm_state_t *st = calloc(1, sizeof(*st));
+    if (!st) { munmap(fb, fb_size); close(fd); return PO_ERR_NOMEM; }
+    st->connector_id = conn_id;
+    st->crtc_id      = (uint32_t)crtc_id;
+    st->fb_id        = fb_id;
+    st->handle       = create.handle;
+    st->size         = create.size;
+
+    d->backend = PO_DISP_DRM;
+    d->fd      = fd;
+    d->width   = mode->hdisplay;
+    d->height  = mode->vdisplay;
+    d->bpp     = 32;
+    d->pitch   = create.pitch;
+    d->fb      = fb;
+    d->fb_size = fb_size;
+    snprintf(d->connector_name, sizeof(d->connector_name),
+             "drm:%s", cname);
+    d->present = true;
+    return PO_OK;
+}
+
+static void drm_close(po_display_t *d)
+{
+    if (d->fb) munmap(d->fb, d->fb_size);
+    if (d->fd >= 0) close(d->fd);
+    d->fb = NULL;
+    d->fd = -1;
+}
+
+/* ---------------------------------------------------------------------------
+ *  API pública
+ * ------------------------------------------------------------------------- */
+int po_display_init(po_display_t *d)
+{
+    if (!d) return PO_ERR_INVALID;
+    memset(d, 0, sizeof(*d));
+    d->fd = -1;
+
+    /* 1er intento: framebuffer (el camino más simple para LVGL) */
+    if (fbdev_open(d) == PO_OK) {
+        po_log(PO_LOG_INFO, 0,
+               "Display %ux%u bpp=%u backend=fbdev (%s)",
+               d->width, d->height, d->bpp, d->connector_name);
+        /* encender el backlight: sin él la pantalla se ve negra */
+        po_display_backlight_set(100);
+        return PO_OK;
+    }
+
+    /* 2º intento: DRM/KMS directo */
+    if (drm_open(d) == PO_OK) {
+        po_log(PO_LOG_INFO, 0,
+               "Display %ux%u bpp=%u backend=DRM (%s)",
+               d->width, d->height, d->bpp, d->connector_name);
+        po_display_backlight_set(100);
+        return PO_OK;
+    }
+
+    /* sin pantalla: dejamos el descriptor en estado NONE */
+    d->backend = PO_DISP_NONE;
+    return PO_ERR_NODEV;
+}
+
+int po_display_close(po_display_t *d)
+{
+    if (!d) return PO_ERR_INVALID;
+    if (d->backend == PO_DISP_FBDEV)
+        fbdev_close(d);
+    else if (d->backend == PO_DISP_DRM)
+        drm_close(d);
+    d->backend = PO_DISP_NONE;
+    d->present = false;
+    return PO_OK;
+}
+
+int po_display_clear(po_display_t *d, uint32_t color)
+{
+    if (!d || !d->fb) return PO_ERR_INVALID;
+
+    uint32_t px = color;
+    /* respetar el formato del buffer */
+    if (d->bpp <= 16) {
+        uint16_t c16 = (uint16_t)(((px & 0xF80000) >> 8) |
+                                  ((px & 0x00FC00) >> 5) |
+                                  ((px & 0x0000F8) >> 3));
+        for (uint32_t i = 0; i < d->height; i++) {
+            uint16_t *row = (uint16_t *)((uint8_t *)d->fb + (size_t)i * d->pitch);
+            for (uint32_t j = 0; j < d->width; j++)
+                row[j] = c16;
+        }
+    } else {
+        for (uint32_t i = 0; i < d->height; i++) {
+            uint32_t *row = (uint32_t *)((uint8_t *)d->fb + (size_t)i * d->pitch);
+            for (uint32_t j = 0; j < d->width; j++)
+                row[j] = px;
+        }
+    }
+    return PO_OK;
+}
+
+/* ---------------------------------------------------------------------------
+ *  Patrón de prueba: barras verticales de colores.
+ *  Sirve para verificar que la pantalla DSI funciona (panel + backlight)
+ *  antes de que LVGL tome el control. LVGL lo sobrescribirá.
+ * ------------------------------------------------------------------------- */
+int po_display_test_pattern(po_display_t *d)
+{
+    if (!d || !d->fb) return PO_ERR_INVALID;
+
+    static const uint32_t bars[] = {
+        0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00,
+        0xFF00FF, 0xFF0000, 0x0000FF, 0x000000,
+    };
+    const int nbars = (int)(sizeof(bars) / sizeof(bars[0]));
+
+    for (uint32_t y = 0; y < d->height; y++) {
+        for (uint32_t x = 0; x < d->width; x++) {
+            int b = (int)((uint64_t)x * (uint64_t)nbars / d->width);
+            uint32_t c = bars[b];
+            if (d->bpp <= 16) {
+                uint16_t c16 = (uint16_t)(((c & 0xF80000) >> 8) |
+                                          ((c & 0x00FC00) >> 5) |
+                                          ((c & 0x0000F8) >> 3));
+                ((uint16_t *)((uint8_t *)d->fb + (size_t)y * d->pitch))[x] = c16;
+            } else {
+                ((uint32_t *)((uint8_t *)d->fb + (size_t)y * d->pitch))[x] = c;
+            }
+        }
+    }
+    return po_display_flush(d);
+}
+
+int po_display_flush(po_display_t *d)
+{
+    if (!d) return PO_ERR_INVALID;
+    if (d->backend == PO_DISP_FBDEV)
+        return fbdev_flush(d);
+    /* DRM: los dumb buffers son visibles al instante; sync opcional */
+    return PO_OK;
+}

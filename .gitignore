@@ -1,0 +1,18 @@
+# Build artifacts
+*.o
+*.a
+*.so
+build/
+*.img
+*.bin
+*.log
+*.mp4
+# Test captures / screenshots
+check_*.png
+crop_*.png
+frame_*.png
+# VS Code
+.vscode/
+# Temp
+remote_tmp/
+*.tmp

@@ -1,0 +1,20 @@
+ui(lockscreen): mejorar contraste y fecha en espanol
+
+- El reloj y la fecha van dentro de una tarjeta negra semitransparente y el
+  aviso de deslizar y el candado en pildoras del mismo estilo, asi se leen
+  sobre cualquier fondo de pantalla.
+
+- El fundido de entrada y la atenuacion al deslizar usan un velo negro a
+  pantalla completa (bg_opa). Evita lv_obj_set_style_opa (crea capas de
+  800x480 que no caben en LV_MEM_SIZE) y lv_obj_set_style_text_opa, que en
+  esta version de LVGL mezcla el texto hacia negro y lo volvia ilegible.
+
+- Fecha en espanol con tablas propias, sin depender del locale del sistema
+  (antes salia Sunday, 01 de November).
+
+- Los objetos decorativos (velo, atenuacion, barra, tarjeta, pildoras, panel)
+  ya no son clicables: antes se comian el toque y el gesto de desbloquear no
+  llegaba a la pantalla.
+
+- po_lockscreen_hide() corta la animacion en curso y olvida los punteros
+  borrados, para poder reconstruir la lockscreen si se vuelve a bloquear.

@@ -1,0 +1,61 @@
+PinguOS Portable - Escritorio remoto (host en el PC)
+====================================================
+
+QUE EJECUTAR EN EL PC
+---------------------
+Doble clic en:   Iniciar_Escritorio_Remoto.bat
+
+Eso es todo. La primera vez instala solo lo que falte (Pillow y vgamepad),
+muestra la IP de Tailscale de este PC y se queda escuchando en 0.0.0.0:7111.
+Deja esa ventana abierta mientras uses el escritorio remoto.
+
+Equivale a ejecutar a mano:
+
+    python pinguos_remote_host.py --port 7111 --quality 55 --fps 15
+
+Opciones utiles:
+    --quality 55   calidad JPEG (menos = mas fluido)
+    --fps 15       fotogramas por segundo
+    --port 7111    puerto (tiene que coincidir con el Radxa)
+
+
+COMO HACER QUE NO HAYA QUE PEDIRLO CADA VEZ
+--------------------------------------------
+1) El Radxa guarda a que PC conectarse en /etc/pinguos/remote.conf:
+
+       host=100.111.228.88
+       port=7111
+
+   Si esa IP no cambia, no hay que hacer nada mas: enciendes el PC, ejecutas
+   el .bat y en el Radxa abres el icono "Escritorio remoto".
+
+2) Si la IP de Tailscale del PC cambia, ejecuta una vez:
+
+       Configurar_IP_del_PC_en_el_Radxa.bat
+
+   (pregunta la IP del Radxa en la red local y la IP de Tailscale del PC)
+
+3) Para que el host arranque solo al encender Windows:
+   - Pulsa Win+R, escribe  shell:startup  y Enter.
+   - Copia ahi un acceso directo a Iniciar_Escritorio_Remoto.bat
+
+   El .bat se coloca solo en su carpeta, asi que el acceso directo funciona
+   aunque lo muevas. Si quieres que arranque minimizado, crea el acceso
+   directo con "Ejecutar: Minimizado".
+
+
+GAMEPAD XBOX COMO MANDO DE VERDAD EN EL PC
+-------------------------------------------
+El .bat ya intenta instalar vgamepad. Ademas hace falta el driver ViGEmBus:
+    https://github.com/nefarius/ViGEmBus/releases
+
+Con eso, el mando conectado por USB al Radxa aparece en Windows como un mando
+Xbox 360 y sus botones/ejes llegan a los juegos.
+
+
+SI ALGO FALLA
+-------------
+- "No encuentro Python": instala Python y marca "Add python.exe to PATH".
+- El Radxa no conecta: comprueba que el host esta escuchando (mira la ventana)
+  y que el PC es alcanzable por Tailscale (en el Radxa: ping a la IP del PC).
+- El mando no aparece en Windows: falta el driver ViGEmBus.

@@ -1,0 +1,12 @@
+fix: arreglar SEGV de la pantalla de bloqueo tras el splash
+
+- ui_splash guardaba el puntero al po_display_t que vivia en la pila de
+  po_kernel_init. Al volver de init la pila se reutilizaba y flush_cb leia
+  d->fb y d->pitch corruptos, provocando un SEGV en el primer refresco de la
+  pantalla de bloqueo. Ahora LVGL usa una copia estatica propia (s_disp_ctx).
+
+- lockscreen: el fundido ya no usa lv_obj_set_style_opa, que obliga a crear
+  una capa de 800x480 px que no cabe en LV_MEM_SIZE (48 KB). Se anima con
+  img_opa y text_opa. Tambien se valida el indev antes de leer el toque.
+
+- Eliminado el resto vacio third_party/lvgl.
