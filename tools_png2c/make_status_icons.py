@@ -51,6 +51,10 @@ ICONS = [
     ('Wi-Fi/WiFi 1 de 4.png',        'po_icon_wifi_1',       17, True),
     ('Wi-Fi/WiFi 0 de 4.png',        'po_icon_wifi_0',       17, True),
     ('Wi-Fi/WiFi 6.png',             'po_icon_wifi_6',       17, True),
+    ('Wi-Fi/WiFi 6 3 de 4.png',      'po_icon_wifi6_3',      17, True),
+    ('Wi-Fi/WiFi 6 2 de 4.png',      'po_icon_wifi6_2',      17, True),
+    ('Wi-Fi/WiFi 6 1 de 4.png',      'po_icon_wifi6_1',      17, True),
+    ('Wi-Fi/WiFi 6 0 de 4.png',      'po_icon_wifi6_0',      17, True),
     ('Wi-Fi/WiFi no conectado.png',  'po_icon_wifi_off',     17, True),
 ]
 
