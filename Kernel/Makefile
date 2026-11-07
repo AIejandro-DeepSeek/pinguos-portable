@@ -47,6 +47,7 @@ SRCS := \
 	../OS/UI/po_guard.c \
 	../OS/Gui/statusbar/statusbar.c \
 	../OS/Gui/home/home.c \
+	../OS/Gui/po_app_trans.c \
 	../OS/Gui/lockscreen/lockscreen.c ../OS/Gui/lockscreen/wallpaper_data.c \
 	../OS/Apps/remote/remote.c \
 	../OS/Apps/term/term.c \

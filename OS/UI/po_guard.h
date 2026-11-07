@@ -41,6 +41,11 @@ void po_guard_end(void);
 /* Cierra la aplicacion que fallo (o deja la interfaz en el inicio). */
 void po_guard_recover(void);
 
+/* true si ahora mismo se esta saliendo de un fallo/cuelgue de una app. Las
+ * apps deben consultarlo antes de arrancar animaciones: durante la
+ * recuperacion de una senal no conviene lanzar animaciones de LVGL. */
+bool po_guard_recovering(void);
+
 /* Manejador de los asserts de LVGL: ya no se queda en while(1). */
 void po_lvgl_assert_fail(void);
 

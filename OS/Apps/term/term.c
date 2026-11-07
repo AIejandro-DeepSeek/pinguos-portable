@@ -18,6 +18,7 @@
 #include "statusbar/statusbar.h"
 #include "lockscreen.h"
 #include "po_guard.h"
+#include "po_app_trans.h"
 
 #include <lvgl.h>
 
@@ -733,7 +734,8 @@ void po_term_show(void)
     lv_obj_invalidate(s_scr);
 }
 
-void po_term_hide(void)
+/* Limpieza final del terminal: se llama al terminar la animacion de cierre. */
+static void tm_teardown_and_home(void)
 {
     po_guard_app_leave();
     tm_stop_shell();
@@ -756,7 +758,31 @@ void po_term_hide(void)
     for (int i = 0; i < TM_ROWS; i++)
         s_rows[i] = NULL;
 
+    /* el inicio se reconstruye aqui: al desaparecer el bloque de la
+     * animacion en este mismo instante, se ve "volver a la normalidad" */
     po_home_show();
+}
+
+void po_term_hide(void)
+{
+    /* 1. Parar el shell ya: no queremos que siga escribiendo durante el
+     *    efecto. El resto de la escena se deja viva para que el bloque de
+     *    color la cubra mientras se encoge. */
+    tm_stop_shell();
+
+    if (s_render_tmr) {
+        lv_timer_del(s_render_tmr);
+        s_render_tmr = NULL;
+    }
+
+    /* 2. Efecto de cierre: la app se funde con su icono y el inicio vuelve a
+     *    la normalidad al terminar. Si no hay icono registrado, ya hay otra
+     *    transicion en curso o venimos de recuperar un fallo, se cierra
+     *    directo sin animar. */
+    if (po_guard_recovering() ||
+        !po_app_trans_close_named("terminal", 0x0B1014u,
+                                  tm_teardown_and_home, 0))
+        tm_teardown_and_home();
 }
 
 bool po_term_visible(void)

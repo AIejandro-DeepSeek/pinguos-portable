@@ -193,6 +193,13 @@ void po_guard_recover(void)
     }
 }
 
+/* Durante la recuperacion de un fallo no se deben lanzar animaciones: el
+ * contexto de senal es fragil y el cierre debe ser inmediato. */
+bool po_guard_recovering(void)
+{
+    return s_recovering != 0;
+}
+
 /* Los asserts de LVGL (malloc, punteros NULL...) avisan por aqui en vez de
  * quedarse en while(1). */
 void po_lvgl_assert_fail(void)

@@ -12,6 +12,7 @@
 #include "home.h"
 #include "remote.h"
 #include "term.h"
+#include "po_app_trans.h"
 
 #include "lockscreen/wallpaper_data.h"
 #include "statusbar/statusbar.h"
@@ -146,16 +147,43 @@ static void home_build_card(void)
 /* ---------------------------------------------------------------------------
  *  Menu: iconos de aplicaciones (de momento, escritorio remoto)
  * ------------------------------------------------------------------------- */
+/* --- Transiciones de apertura ------------------------------------------
+ *  Cada icono se expande desde su posicion hasta cubrir la pantalla con el
+ *  color de fondo de la app y luego se funde con la app real. El icono que
+ *  origino el click es lv_event_get_target(e); se registra por nombre para
+ *  que el cierre sepa a donde volver. */
+
+/* Colores de fondo reales de cada app (los mismos que usa su pantalla). */
+#define PO_APP_BG_REMOTE  0x0A1A24u   /* escritorio remoto: azul muy oscuro */
+#define PO_APP_BG_TERM    0x0B1014u   /* terminal: casi negro               */
+
+/* Colores de icono (se clonan sobre el bloque para que el encogimiento
+ * termine exactamente en el color del icono de la rejilla). */
+#define PO_ICON_COLOR_REMOTE 0x1B2A33u
+#define PO_ICON_COLOR_TERM   0x1B2A33u
+
+/* Escenas reales que se construyen cuando el bloque ya cubre la pantalla. */
+static void trans_build_remote(void) { po_remote_show(); }
+static void trans_build_term(void)   { po_term_show();   }
+
 static void home_app_remote_cb(lv_event_t *e)
 {
-    (void)e;
-    po_remote_show();
+    lv_obj_t *tile = lv_event_get_target(e);
+    po_app_trans_remember_icon("remote", tile);
+
+    /* Si la transicion no arranca (ya hay otra en curso), abrir directo:
+     * nunca dejar al usuario sin respuesta al toque. */
+    if (!po_app_trans_open(tile, PO_APP_BG_REMOTE, trans_build_remote, 0))
+        po_remote_show();
 }
 
 static void home_app_term_cb(lv_event_t *e)
 {
-    (void)e;
-    po_term_show();
+    lv_obj_t *tile = lv_event_get_target(e);
+    po_app_trans_remember_icon("terminal", tile);
+
+    if (!po_app_trans_open(tile, PO_APP_BG_TERM, trans_build_term, 0))
+        po_term_show();
 }
 
 /* Tarjeta base de una app del menu: icono chico en una rejilla flex. */
@@ -219,6 +247,10 @@ static void home_build_apps(void)
 
     home_tile_label(tile, "Escritorio");
 
+    /* El icono se recrea en cada po_home_show(): hay que re-registrarlo para
+     * que el efecto de cierre sepa a donde volver. */
+    po_app_trans_remember_icon("remote", tile);
+
     /* --- Terminal ------------------------------------------------------- */
     tile = home_app_tile(home_app_term_cb);
 
@@ -232,6 +264,8 @@ static void home_build_apps(void)
     lv_obj_align(prompt, LV_ALIGN_TOP_MID, 0, 24);
 
     home_tile_label(tile, "Terminal");
+
+    po_app_trans_remember_icon("terminal", tile);
 }
 
 /* ---------------------------------------------------------------------------

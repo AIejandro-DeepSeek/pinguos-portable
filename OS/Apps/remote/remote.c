@@ -14,6 +14,7 @@
 #include "statusbar/statusbar.h"
 #include "po_guard.h"
 #include "po_input.h"
+#include "po_app_trans.h"
 
 #include <lvgl.h>
 #include <tjpgd.h>
@@ -881,7 +882,8 @@ void po_remote_show(void)
     po_guard_app_enter("escritorio remoto", po_remote_hide);
 }
 
-void po_remote_hide(void)
+/* Limpieza final del escritorio remoto: se llama al terminar la animacion. */
+static void remote_teardown_and_home(void)
 {
     po_guard_app_leave();
 
@@ -919,7 +921,34 @@ void po_remote_hide(void)
     s_fb_ready = -1;
     s_fb_rd = 0;
 
+    /* el inicio se reconstruye aqui: al desaparecer el bloque de la
+     * animacion en este mismo instante, se ve "volver a la normalidad" */
     po_home_show();
+}
+
+void po_remote_hide(void)
+{
+    if (!s_running)
+        return;
+
+    /* 1. Cortar la red ya (no queremos fotogramas nuevos durante el efecto).
+     *    La escena se deja viva para que el bloque de color la cubra. */
+    if (s_sock >= 0) {
+        shutdown(s_sock, SHUT_RDWR);
+    }
+    if (s_paint_tmr) {
+        lv_timer_del(s_paint_tmr);
+        s_paint_tmr = NULL;
+    }
+
+    /* 2. Efecto de cierre: la app se funde con su icono y el inicio vuelve a
+     *    la normalidad al terminar. Si no hay icono registrado, ya hay otra
+     *    transicion en curso o venimos de recuperar un fallo, se cierra
+     *    directo sin animar. */
+    if (po_guard_recovering() ||
+        !po_app_trans_close_named("remote", 0x0A1A24u,
+                                  remote_teardown_and_home, 0))
+        remote_teardown_and_home();
 }
 
 bool po_remote_visible(void)
