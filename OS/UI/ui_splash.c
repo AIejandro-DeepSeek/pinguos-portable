@@ -7,6 +7,7 @@
 #include "assets/logo.h"
 #include "po_input.h"
 #include "po_sleep.h"
+#include "po_resmon.h"
 
 #include <lvgl.h>
 #include <stdio.h>
@@ -132,14 +133,27 @@ void po_ui_deinit(void)
 
 /* ---------------------------------------------------------------------------
  *  Bucle de refresco: le pide a LVGL que procese y duerme lo que pida
+ *
+ *  Ritmo adaptativo: mientras haya animaciones vivas se avisa al gestor de
+ *  recursos (po_resmon_cpu_anim) en CADA frame para que la CPU suba a 1 GHz y
+ *  se refresca a 60 fps como maximo. Sin animaciones se respeta el periodo
+ *  que pida LVGL (hasta 30 ms) para no gastar CPU en reposo.
  * ------------------------------------------------------------------------- */
 static void pump(uint32_t duration_ms)
 {
     const uint32_t start = po_tick_ms();
     while ((po_tick_ms() - start) < duration_ms) {
+        const bool anim = lv_anim_count_running() > 0;
+
+        /* latido: sostiene el perfil de animacion (1 GHz) mientras dure */
+        if (anim)
+            po_resmon_cpu_anim();
+
         uint32_t next = lv_timer_handler();
-        if (next == 0 || next > 10)
-            next = 10;
+
+        const uint32_t max_ms = anim ? 16u : 30u;   /* 60 fps / ~33 fps */
+        if (next == 0 || next > max_ms)
+            next = max_ms;
 
         struct timespec ts;
         ts.tv_sec  = next / 1000;
@@ -226,13 +240,19 @@ int po_ui_show_boot_animation(po_display_t *disp)
     lv_anim_start(&a);
     pump(PO_UI_T_RING_IN);
 
-    const uint32_t step = 16;
-    const int32_t  deg_per_step = 6;    /* ~375 deg/s, como el concepto */
-    int32_t angle = 0;
-    for (uint32_t t = 0; t < PO_UI_T_SPIN; t += step) {
-        angle = (angle + deg_per_step) % 360;
+    /* El anillo gira a velocidad constante (independiente del tiempo de
+     * frame): si un frame tarda mas, el angulo avanza lo que toca. Asi no se
+     * ve "a tirones" cuando la CPU tarda en arrancar. */
+    const int32_t  deg_per_sec = 375;   /* como el concepto original */
+    const uint32_t t0 = po_tick_ms();
+    for (;;) {
+        const uint32_t el = po_tick_ms() - t0;
+        if (el >= PO_UI_T_SPIN)
+            break;
+        const int32_t angle = (int32_t)((uint64_t)el * (uint32_t)deg_per_sec
+                                        / 1000u) % 360;
         lv_arc_set_rotation(ring, (uint16_t)angle);
-        pump(step);
+        pump(16);
     }
 
     /* --- fase 3: fundido final a negro ----------------------------------- */

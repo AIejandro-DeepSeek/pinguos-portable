@@ -113,10 +113,13 @@ static int cpu_cur_freq_khz(uint32_t *out)
         "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", out);
 }
 
+/* OJO: scaling_max_freq es el TOPE que fija el gestor de perfiles (resmon),
+ * asi que no sirve como "frecuencia maxima del SoC". Para eso esta
+ * cpuinfo_max_freq, que es el tope de hardware y nunca lo toca resmon. */
 static int cpu_max_freq_khz(uint32_t *out)
 {
     return read_sys_u32(
-        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", out);
+        "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", out);
 }
 
 static int cpu_min_freq_khz(uint32_t *out)
@@ -131,8 +134,44 @@ static int cpu_set_scaling_max(uint32_t freq_khz)
         "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq", freq_khz);
 }
 
+/* Guarda la frecuencia en el governor "userspace" (frecuencia fija real).
+ * Existe como respaldo por si el governor "performance" no esta disponible. */
+static int cpu_set_userspace_freq(uint32_t freq_khz)
+{
+    int rc = write_sys_u32(
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_setspeed", freq_khz);
+    return rc;
+}
+
 /* frecuencia máxima original (la almacenamos al primer arranque) */
 static uint32_t g_nominal_max = 0;
+
+/* ---------------------------------------------------------------------------
+ *  Aplicar un tope de frecuencia REAL
+ *
+ *  Con el governor "performance" (el que fija resmon) la frecuencia real del
+ *  cluster es scaling_max_freq. Si el governor es "userspace" hay que escribir
+ *  tambien scaling_setspeed. Si es dinamico (schedutil/ondemand) basta con
+ *  scaling_max_freq porque el governor elegira como maximo ese valor.
+ * ------------------------------------------------------------------------- */
+static int cpu_apply_real_max(uint32_t freq_khz)
+{
+    int rc = cpu_set_scaling_max(freq_khz);
+
+    char gov[32] = {0};
+    FILE *f = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "r");
+    if (f) {
+        if (fgets(gov, sizeof(gov), f)) { /* leido */ }
+        fclose(f);
+        char *nl = strchr(gov, '\n');
+        if (nl) *nl = '\0';
+    }
+    if (strcmp(gov, "userspace") == 0) {
+        int rc2 = cpu_set_userspace_freq(freq_khz);
+        if (rc == PO_OK) rc = rc2;
+    }
+    return rc;
+}
 
 int po_cpu_get_info(po_cpu_info_t *info)
 {
@@ -183,7 +222,10 @@ static void *cpu_monitor_thread(void *arg)
                     g_warned_once = 1;
                 }
                 if (g_throttle_level != 0 && g_nominal_max) {
-                    cpu_set_scaling_max(g_nominal_max);  /* recuperar */
+                    /* Al recuperar NO se sube el tope a ciegas: el gestor de
+                     * perfiles (resmon) es el dueno de scaling_max_freq y lo
+                     * reajusta en el siguiente ciclo (<= 1 s). Asi el termico
+                     * no pisa el perfil de CPU de la interfaz. */
                     g_throttle_level = 0;
                 }
             }
@@ -194,7 +236,7 @@ static void *cpu_monitor_thread(void *arg)
                     uint32_t f = g_nominal_max * 60 / 100;  /* 60% */
                     if (f < PO_THROTTLE_LOW_FREQ)
                         f = PO_THROTTLE_LOW_FREQ;
-                    if (cpu_set_scaling_max(f) == PO_OK) {
+                    if (cpu_apply_real_max(f) == PO_OK) {
                         g_throttle_level = 1;
                         po_log(PO_LOG_WARN, 0,
                                "Throttle leve: T=%.1f°C -> freq máx %u kHz",
@@ -209,7 +251,7 @@ static void *cpu_monitor_thread(void *arg)
             if (t >= PO_TEMP_CRIT && t < PO_TEMP_SHUTDOWN) {
                 if (g_throttle_level < 2 && g_nominal_max) {
                     uint32_t f = PO_THROTTLE_LOW_FREQ;
-                    if (cpu_set_scaling_max(f) == PO_OK) {
+                    if (cpu_apply_real_max(f) == PO_OK) {
                         g_throttle_level = 2;
                         po_log(PO_LOG_ERROR, 0,
                                "Throttle CRÍTICO: T=%.1f°C -> freq máx %u kHz",
@@ -231,13 +273,12 @@ static void *cpu_monitor_thread(void *arg)
                 break;
             }
 
-            /* recuperación gradual cuando baja de PO_TEMP_THROTTLE */
-            if (t < (PO_TEMP_THROTTLE - 5) && g_throttle_level > 0 &&
-                g_nominal_max) {
-                if (cpu_set_scaling_max(g_nominal_max) == PO_OK) {
-                    g_throttle_level = 0;
-                    po_log(PO_LOG_INFO, 0, "Térmica recuperada: T=%.1f°C", t);
-                }
+            /* recuperación gradual cuando baja de PO_TEMP_THROTTLE.
+             * El tope lo vuelve a poner resmon (es el dueno del perfil); aqui
+             * solo se deja de limitar y se informa. */
+            if (t < (PO_TEMP_THROTTLE - 5) && g_throttle_level > 0) {
+                g_throttle_level = 0;
+                po_log(PO_LOG_INFO, 0, "Térmica recuperada: T=%.1f°C", t);
             }
 
             if (t < PO_TEMP_WARN - 3)

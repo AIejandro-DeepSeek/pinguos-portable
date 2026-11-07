@@ -29,6 +29,7 @@
 #include "term.h"
 void po_lockscreen_update_time(void);
 uint32_t lv_timer_handler(void);
+uint32_t lv_anim_count_running(void);
 
 
 /* estado global del kernel */
@@ -304,6 +305,14 @@ void po_kernel_run(po_kernel_t *k)
     po_guard_init();       /* aislamiento de fallos/cuelgues de las apps */
     po_resmon_init();      /* limitador de RAM/CPU por aplicacion */
 
+    /* IMPORTANTE: DESPUES de po_resmon_init (que deja un governor dinamico),
+     * se pasa a "performance". Con SCHED_FIFO cualquier espera bloqueante
+     * (nanosleep) congela el hilo entero hasta que vence, asi que schedutil no
+     * llega a muestrear la carga: el salto de frecuencia llegaria ~400 ms
+     * tarde. Con "performance" el hardware obedece scaling_max_freq al
+     * instante y el perfil de CPU se aplica de verdad. */
+    po_resmon_fast_governor(true);
+
     k->running = true;
     k->last_tick_ms = po_kernel_uptime_ms();
 
@@ -325,11 +334,27 @@ void po_kernel_run(po_kernel_t *k)
             if (po_guard_begin()) {
                 lv_timer_handler();
                 po_resmon_process_pending();   /* suspende apps fuera de RAM */
+
+                /* Latido de animacion: si LVGL tiene animaciones vivas se
+                 * sostiene el perfil de 1 GHz. Se consulta DESPUES de
+                 * lv_timer_handler (que es quien avanza las animaciones) y en
+                 * cada frame, no solo al arrancarlas. */
+                if (lv_anim_count_running() > 0)
+                    po_resmon_cpu_anim();
+
                 po_guard_end();
             } else {
                 po_guard_recover();
             }
-            po_sleep_ms(10);
+
+            /* Politica de CPU dentro del bucle: asi el cambio de frecuencia
+             * reacciona con <= 250 ms de latencia en vez de esperar al final
+             * de los 250 ms. po_resmon_cpu_auto() se autolimita a 2 Hz. */
+            po_resmon_cpu_auto();
+
+            /* Con animacion viva se refresca a 60 fps (16 ms); en reposo se
+             * deja el tick lento para no gastar CPU. */
+            po_sleep_ms(po_resmon_anim_active() ? 4 : 10);
         }
 
         /* politica de CPU segun actividad/app en primer plano, y reporte

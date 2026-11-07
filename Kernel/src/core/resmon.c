@@ -136,7 +136,18 @@ static const char *cpufreq_dir(void)
     return NULL;
 }
 
-/* Aplica el perfil de CPU. thermal_limited: no tocar el tope (manda el termico). */
+/* Governor "performance" fijado desde el arranque: con este governor la
+ * frecuencia real es scaling_max_freq sin esperar muestras del scheduler. */
+static bool s_fast_gov;
+
+/* Aplica el perfil de CPU. thermal_limited: no tocar el tope (manda el termico).
+ *
+ * Por que "performance": el ROCK 3C tiene 4x Cortex-A55 y un governor
+ * schedutil que muestrea cada ~10 ms. Cuando el hilo de interfaz sube a
+ * SCHED_FIFO y se bloquea en nanosleep(16), el hilo se congela entero y
+ * schedutil no ve carga hasta que vuelve: el cambio de frecuencia llega
+ * ~300-500 ms tarde y se percibe como tirones. Con "performance" el hardware
+ * salta en el mismo instante en que se escribe scaling_max_freq. */
 static void cpu_apply(po_cpu_profile_t p, bool thermal_limited)
 {
     const char *base = cpufreq_dir();
@@ -158,7 +169,21 @@ static void cpu_apply(po_cpu_profile_t p, bool thermal_limited)
 
     char path[192];
 
-    /* El minimo siempre se puede bajar (es un limite hacia abajo). */
+    /* Con "performance" la frecuencia real es el minimo: para que el perfil
+     * IDLE ahorre de verdad hay que bajar el minimo, y para los perfiles
+     * activos subirlo. El orden importa: primero el minimo cuando sube,
+     * primero el tope cuando baja (evita "min > max" momentaneo). */
+    if (s_fast_gov) {
+        snprintf(path, sizeof(path), "%s/scaling_min_freq", base);
+        write_u32(path, mn);
+        if (!thermal_limited) {
+            snprintf(path, sizeof(path), "%s/scaling_max_freq", base);
+            write_u32(path, mx);
+        }
+        return;
+    }
+
+    /* Governor dinamico (schedutil): el minimo siempre se puede bajar. */
     snprintf(path, sizeof(path), "%s/scaling_min_freq", base);
     write_u32(path, mn);
 
@@ -166,6 +191,31 @@ static void cpu_apply(po_cpu_profile_t p, bool thermal_limited)
     if (!thermal_limited) {
         snprintf(path, sizeof(path), "%s/scaling_max_freq", base);
         write_u32(path, mx);
+    }
+}
+
+void po_resmon_fast_governor(bool on)
+{
+    const char *base = cpufreq_dir();
+    if (!base) return;
+
+    char path[192];
+    snprintf(path, sizeof(path), "%s/scaling_governor", base);
+
+    if (on) {
+        if (write_str(path, "performance") == 0) {
+            s_fast_gov = true;
+            po_log(PO_LOG_INFO, 0,
+                   "resmon: governor performance (cambio de frecuencia inmediato)");
+        } else {
+            s_fast_gov = false;
+            po_log(PO_LOG_WARN, 0, "resmon: no se pudo fijar governor performance");
+        }
+    } else {
+        const char *govs[] = { "schedutil", "ondemand", "interactive" };
+        for (unsigned i = 0; i < sizeof(govs)/sizeof(govs[0]); i++)
+            if (write_str(path, govs[i]) == 0) break;
+        s_fast_gov = false;
     }
 }
 
@@ -290,12 +340,22 @@ int po_resmon_init(void)
     if (base) {
         char p[192];
         uint32_t v = 0;
-        snprintf(p, sizeof(p), "%s/scaling_max_freq", base);
-        if (read_u32(p, &v) == 0 && v) s_nominal_max_khz = v;
+        /* El tope real del SoC (1416 MHz en el RK3566) se guarda aparte del
+         * minimo, que ahora se fija por perfil y NO es un valor "de fabrica". */
+        snprintf(p, sizeof(p), "%s/cpuinfo_max_freq", base);
+        if (read_u32(p, &v) != 0 || v == 0) {
+            snprintf(p, sizeof(p), "%s/scaling_max_freq", base);
+            read_u32(p, &v);
+        }
+        if (v) s_nominal_max_khz = v;
+
         snprintf(p, sizeof(p), "%s/scaling_min_freq", base);
+        v = 0;
         if (read_u32(p, &v) == 0 && v) s_floor_khz = v;
 
-        /* gobernador dinamico si existe; si no, dejamos el que haya */
+        /* gobernador dinamico si existe; si no, dejamos el que haya.
+         * po_resmon_fast_governor(true) lo cambia a "performance" al arrancar
+         * el bucle del kernel (necesita hacerlo una sola vez). */
         const char *govs[] = { "schedutil", "ondemand", "interactive" };
         snprintf(p, sizeof(p), "%s/scaling_governor", base);
         for (unsigned i = 0; i < sizeof(govs)/sizeof(govs[0]); i++)
@@ -433,6 +493,17 @@ void po_resmon_cpu_anim(void)
     s_last_anim_ms = now_ms();
 }
 
+/* Ventana en la que una animacion se considera viva. Es mayor que el periodo
+ * de refresco normal para que un frame lento no haga caer la CPU a reposo en
+ * mitad de una animacion (el bucle de interfaz vuelve a latir cada frame). */
+#define PO_ANIM_WINDOW_MS  600
+
+bool po_resmon_anim_active(void)
+{
+    uint64_t t = now_ms();
+    return s_last_anim_ms && (t - s_last_anim_ms) < PO_ANIM_WINDOW_MS;
+}
+
 void po_resmon_set_cpu_profile(po_cpu_profile_t p)
 {
     s_profile = p;
@@ -483,9 +554,12 @@ void po_resmon_cpu_auto(void)
 
     po_cpu_profile_t p;
 
-    /* animacion de LVGL reciente: pico de 1 GHz */
-    if (s_last_anim_ms && (t - s_last_anim_ms) < 1200) {
-        p = PO_CPU_ANIM;
+    /* Orden de prioridad IMPORTANTE: la animacion manda por encima de la
+     * inactividad. Si se comprueba primero el reposo, cualquier animacion de
+     * LVGL que dure mas de 3 s sin tocar la pantalla (arranque, rotaciones,
+     * scroll inercial) se queda dibujando a 408 MHz y se ve trabada. */
+    if (po_resmon_anim_active()) {
+        p = PO_CPU_ANIM;                 /* animacion de LVGL: pico de 1 GHz */
     } else if (s_foreground[0] == '\0' || (t - s_last_activity_ms) > 3000) {
         p = PO_CPU_IDLE;                 /* inicio/inactivo: minimo */
     } else {

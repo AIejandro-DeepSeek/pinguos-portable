@@ -64,8 +64,15 @@ void po_resmon_app_leave(const char *name);
 /* Latido de actividad de la interfaz (reinicia el temporizador de inactividad). */
 void po_resmon_activity(void);
 
-/* Pista de que hay una animacion de LVGL en curso (sube a 1 GHz un momento). */
+/* Pista de que hay una animacion de LVGL en curso (sube a 1 GHz un momento).
+ * Es un latido: se debe llamar mientras la animacion siga viva (p.ej. en cada
+ * frame mientras lv_anim_count_running() > 0), no solo al arrancarla. */
 void po_resmon_cpu_anim(void);
+
+/* Consulta si el gestor de recursos esta pidiendo ahora mismo el perfil de
+ * animacion (1 GHz). Sirve al bucle de interfaz para decidir con que ritmo
+ * refrescar LVGL. */
+bool po_resmon_anim_active(void);
 
 /* Fija el perfil de CPU de forma explicita. */
 void po_resmon_set_cpu_profile(po_cpu_profile_t p);
@@ -78,6 +85,13 @@ void po_resmon_process_pending(void);
 /* Reajusta la CPU segun el estado actual (inactividad, app en primer plano...).
  * Se llama periodicamente desde el bucle del kernel. */
 void po_resmon_cpu_auto(void);
+
+/* Cambia el governor de cpufreq. Con "performance" + scaling_max_freq se
+ * consigue que el cambio de frecuencia sea inmediato: el governor schedutil
+ * necesita muestras periodicas y responde con cientos de ms de retraso (con
+ * el hilo de interfaz en SCHED_FIFO el retraso se nota como tirones).
+ * on=true aplica "performance"; on=false vuelve a "schedutil". */
+void po_resmon_fast_governor(bool on);
 
 /* Vuelca un resumen del estado de recursos al log. */
 void po_resmon_report(void);
