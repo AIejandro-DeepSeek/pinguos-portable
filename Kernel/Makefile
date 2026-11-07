@@ -37,6 +37,7 @@ SRCS := \
 	../OS/Apps/remote/remote.c \
 	../OS/Apps/term/term.c \
 	src/core/memory.c \
+	src/core/resmon.c \
 	src/core/cpu.c \
 	src/core/watchdog.c \
 	src/core/logger.c \

@@ -19,6 +19,7 @@
 
 #include "po_guard.h"
 #include "pinguos.h"
+#include "po_resmon.h"
 #include "home/home.h"
 
 #define PO_GUARD_BUDGET_MS  5000    /* presupuesto de una iteracion de la UI */
@@ -92,14 +93,33 @@ void po_guard_init(void)
            "Proteccion de apps activa (fallos y cuelgues se aislan)");
 }
 
+/* Mapea el nombre de la app a su tipo (presupuesto de RAM y perfil de CPU). */
+static po_app_kind_t kind_from_name(const char *name)
+{
+    if (!name) return PO_APP_NORMAL;
+    if (strstr(name, "terminal"))                       return PO_APP_TERMINAL;
+    if (strstr(name, "escritorio"))                     return PO_APP_REMOTE;
+    if (strstr(name, "navegador") || strstr(name, "browser")) return PO_APP_BROWSER;
+    if (strstr(name, "juego") || strstr(name, "game") ||
+        strstr(name, "streaming") || strstr(name, "emulaci")) return PO_APP_GAME;
+    return PO_APP_NORMAL;
+}
+
 void po_guard_app_enter(const char *name, void (*on_crash)(void))
 {
     s_app_name  = name;
     s_app_close = on_crash;
+
+    /* Registro en el limitador de recursos y paso a primer plano. */
+    po_app_kind_t kind = kind_from_name(name);
+    po_resmon_app_register(name, kind, 0, on_crash);
+    po_resmon_app_foreground(name);
 }
 
 void po_guard_app_leave(void)
 {
+    if (s_app_name)
+        po_resmon_app_leave(s_app_name);
     s_app_name  = NULL;
     s_app_close = NULL;
 }

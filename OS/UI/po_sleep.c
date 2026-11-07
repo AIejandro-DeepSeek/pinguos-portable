@@ -19,6 +19,7 @@
 
 #include "po_sleep.h"
 #include "pinguos.h"
+#include "po_resmon.h"
 #include "home/home.h"
 #include "lockscreen/lockscreen.h"
 
@@ -127,6 +128,9 @@ static void veil_fade(int dir)
         lv_anim_set_ready_cb(&a, fade_in_done);
     }
     lv_anim_start(&a);
+
+    /* una animacion de LVGL en curso: pico de CPU a 1 GHz */
+    po_resmon_cpu_anim();
 }
 
 /* Anima el velo hasta una opacidad objetivo concreta (para la atenuacion). */
@@ -249,6 +253,8 @@ void po_sleep_wake(void)
 
 void po_sleep_activity(void)
 {
+    po_resmon_activity();   /* hay actividad del usuario: CPU fuera de reposo */
+
     if (s_sleeping)
         return;
 
@@ -261,6 +267,8 @@ void po_sleep_activity(void)
 
 void po_sleep_tap(void)
 {
+    po_resmon_activity();   /* toque: despierta la politica de CPU */
+
     const uint32_t t = now_ms();
 
     if (!s_sleeping) {

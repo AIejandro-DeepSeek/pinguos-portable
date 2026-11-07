@@ -25,6 +25,7 @@
 #include "lockscreen.h"
 #include "po_sleep.h"
 #include "po_guard.h"
+#include "po_resmon.h"
 #include "term.h"
 void po_lockscreen_update_time(void);
 uint32_t lv_timer_handler(void);
@@ -301,6 +302,7 @@ void po_kernel_run(po_kernel_t *k)
     po_sleep_init();       /* apagado automatico de pantalla + doble toque */
     po_sleep_selftest();   /* diagnostico por variable de entorno (normal: no) */
     po_guard_init();       /* aislamiento de fallos/cuelgues de las apps */
+    po_resmon_init();      /* limitador de RAM/CPU por aplicacion */
 
     k->running = true;
     k->last_tick_ms = po_kernel_uptime_ms();
@@ -322,11 +324,23 @@ void po_kernel_run(po_kernel_t *k)
              * cuelga o revienta, se cierra la app y el sistema sigue */
             if (po_guard_begin()) {
                 lv_timer_handler();
+                po_resmon_process_pending();   /* suspende apps fuera de RAM */
                 po_guard_end();
             } else {
                 po_guard_recover();
             }
             po_sleep_ms(10);
+        }
+
+        /* politica de CPU segun actividad/app en primer plano, y reporte
+         * periodico del estado de recursos */
+        po_resmon_cpu_auto();
+        {
+            static unsigned resmon_tick = 0;
+            if (++resmon_tick >= 40) {   /* ~10 s (40 x 250 ms) */
+                resmon_tick = 0;
+                po_resmon_report();
+            }
         }
     }
 
