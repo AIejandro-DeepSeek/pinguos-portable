@@ -33,7 +33,9 @@ static lv_obj_t   *s_veil = NULL;
 static uint32_t s_last_ms;      /* ultima actividad del usuario */
 static uint32_t s_tap_ms;       /* primer toque del doble toque */
 static bool     s_tap_wait;     /* esperando el segundo toque */
-static bool     s_off;          /* pantalla apagada */
+static bool     s_sleeping;     /* secuencia de apagado activa (fundiendo o ya apagada) */
+static bool     s_off;          /* panel APAGADO de verdad (solo tras terminar el fundido) */
+static bool     s_lock_on_wake; /* al despertar mostrar bloqueo (se apago estando en inicio) */
 
 static uint32_t now_ms(void)
 {
@@ -78,7 +80,12 @@ static void veil_opa_cb(void *var, int32_t v)
 static void fade_out_done(lv_anim_t *a)
 {
     (void)a;
-    /* el fundido termino: ahora si, apagar el panel de verdad */
+    /* El fundido ya se ha pintado entero. AHORA si: marcar el panel como
+     * apagado y blankear. Orden importante: s_off=true hace que el flush_cb
+     * (ui_splash.c) deje de escribir en el framebuffer; por eso NO se pone
+     * al principio del apagado, sino al final del fundido. */
+    po_log(PO_LOG_INFO, 0, "sleep: fundido terminado, apagando panel");
+    s_off = true;
     po_display_sleep(true);
     lv_refr_now(NULL);
 }
@@ -106,7 +113,10 @@ static void veil_fade(int dir)
         lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
         lv_anim_set_ready_cb(&a, fade_out_done);
     } else {
-        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        /* arrancar desde la opacidad actual: si se despierta a mitad del
+         * fundido de apagado, el velo se desvanece desde donde iba. */
+        lv_opa_t cur = lv_obj_get_style_bg_opa(s_veil, 0);
+        lv_anim_set_values(&a, cur, LV_OPA_TRANSP);
         lv_anim_set_ready_cb(&a, fade_in_done);
     }
     lv_anim_start(&a);
@@ -114,30 +124,54 @@ static void veil_fade(int dir)
 
 void po_sleep_now(void)
 {
-    if (s_off)
+    if (s_sleeping)
         return;
 
-    s_off     = true;
+    /* s_off se queda en false durante todo el fundido: asi el flush_cb sigue
+     * escribiendo en el framebuffer y la animacion se ve de verdad. Solo al
+     * terminar el fundido (fade_out_done) se marca s_off = true y se blankea. */
+    s_sleeping = true;
     s_tap_wait = false;
+
+    /* Si el apagado ocurre estando en la pantalla de inicio, al volver a
+     * encender hay que mostrar la pantalla de bloqueo (no regresar directo
+     * al inicio). Se recuerda aqui y se aplica en po_sleep_wake(). */
+    if (po_home_visible())
+        s_lock_on_wake = true;
 
     /* fundido a negro; el panel se apaga solo cuando el fundido termina */
     veil_show();
     lv_obj_move_foreground(s_veil);
+    po_log(PO_LOG_INFO, 0, "sleep: fundido de apagado iniciado");
     veil_fade(0);
     lv_refr_now(NULL);
 }
 
 void po_sleep_wake(void)
 {
-    if (!s_off)
+    if (!s_sleeping)
         return;
 
+    s_sleeping = false;
     s_off      = false;
     s_tap_wait = false;
     s_last_ms  = now_ms();
 
     /* el panel se enciende de inmediato y el velo funde a transparente */
     po_display_sleep(false);
+
+    /* Si el apagado fue estando en el inicio, al encender se va directo a la
+     * pantalla de bloqueo. Esta ya trae su propio fundido de entrada (400 ms),
+     * asi que se quita el velo de golpe para no sumar dos fundidos: despertar
+     * mas rapido y sin parpadeos. po_lockscreen_show ignora el puntero disp. */
+    if (s_lock_on_wake) {
+        s_lock_on_wake = false;
+        veil_hide();
+        po_lockscreen_show(NULL);
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(NULL);
+        return;
+    }
 
     if (s_veil && lv_obj_is_valid(s_veil)) {
         lv_obj_move_foreground(s_veil);
@@ -153,7 +187,7 @@ void po_sleep_wake(void)
 
 void po_sleep_activity(void)
 {
-    if (!s_off)
+    if (!s_sleeping)
         s_last_ms = now_ms();
 }
 
@@ -161,7 +195,7 @@ void po_sleep_tap(void)
 {
     const uint32_t t = now_ms();
 
-    if (!s_off) {
+    if (!s_sleeping) {
         s_last_ms  = t;
         s_tap_wait = false;
         return;
@@ -178,6 +212,9 @@ void po_sleep_tap(void)
 
 bool po_sleep_is_off(void)
 {
+    /* Solo true cuando el panel esta blankeado de verdad. Durante el fundido
+     * de apagado s_off sigue en false, para que flush_cb (ui_splash.c) siga
+     * pintando la animacion en lugar de descartarla. */
     return s_off;
 }
 
@@ -185,7 +222,7 @@ static void sleep_tick(lv_timer_t *t)
 {
     (void)t;
 
-    if (s_off) {
+    if (s_sleeping) {
         /* si el segundo toque no llega a tiempo, se olvida el primero */
         if (s_tap_wait && (now_ms() - s_tap_ms) > PO_SLEEP_TAP_MS)
             s_tap_wait = false;
@@ -229,11 +266,32 @@ void po_sleep_selftest(void)
     if (!env || env[0] == '\0' || env[0] == '0')
         return;
 
+    po_log(PO_LOG_INFO, 0, "Autotest: 3 ciclos de apagado/encendido");
+
+    /* Este autotest corre ANTES del bucle principal del kernel (kernel.c),
+     * asi que nadie llama a lv_timer_handler() mientras dormimos: hay que
+     * bombearlo aqui para que el fundido se pinte y termine de verdad. */
     for (int i = 0; i < 3; i++) {
-        po_sleep_ms(1500);
+        po_sleep_ms(1000);
+
+        /* fundido de apagado: bombear LVGL durante 1 s (fade = 600 ms) */
         po_sleep_now();
-        po_sleep_ms(2500);
+        for (int j = 0; j < 10; j++) {
+            lv_timer_handler();
+            po_sleep_ms(100);
+        }
+
+        /* panel apagado de verdad (fade_out_done ya ha blankeado) */
+        po_sleep_ms(1000);
+
+        /* despertar: panel on + fundido de entrada bombeado igual */
         po_sleep_wake();
+        for (int j = 0; j < 10; j++) {
+            lv_timer_handler();
+            po_sleep_ms(100);
+        }
+
+        po_log(PO_LOG_INFO, 0, "Autotest: ciclo %d completado", i + 1);
     }
     po_log(PO_LOG_INFO, 0, "Autotest de apagado/encendido completado");
 }
