@@ -479,14 +479,26 @@ int po_display_sleep(bool off)
 {
     int rc = PO_ERR_NODEV;
 
-    /* IMPORTANTE: NO se usa FBIOBLANK. Con el driver rockchipdrmfb el
-     * FB_BLANK_POWERDOWN deja el controlador en un estado inconsistente y
-     * al volver FB_BLANK_UNBLANK el driver peta (SIGBUS / kernel panic) y el
-     * equipo entra en bucle de reinicio. Apagar solo el backlight por sysfs
-     * deja el framebuffer intacto y es seguro. El velo negro de LVGL ya
-     * oculta el contenido mientras la pantalla esta "apagada". */
+    /* Apagado real del panel con FBIOBLANK sobre /dev/fb0:
+     * FB_BLANK_POWERDOWN (4) apaga panel + luz, FB_BLANK_UNBLANK (0)
+     * despierta. El SIGBUS historico lo causaba el mmap del framebuffer,
+     * que quedaba invalidado tras el blank; con el backend por pwrite
+     * (buffer en RAM, sin mapeo) ese problema ya no existe y el ciclo
+     * completo blank/unblank fue verificado en el dispositivo (dpms
+     * Off/On sin cuelgue). El backlight por sysfs queda como primer
+     * intento por si en otra imagen si existiera el dispositivo. */
     if (po_display_backlight_set(off ? 0 : 100) == PO_OK)
         rc = PO_OK;
+
+    if (s_self && s_self->fd >= 0) {
+        int r = ioctl(s_self->fd, FBIOBLANK, off ? FB_BLANK_POWERDOWN
+                                                  : FB_BLANK_UNBLANK);
+        if (r == 0)
+            rc = PO_OK;
+        else
+            po_log(PO_LOG_WARN, 0, "FBIOBLANK(%d) fallo: %s",
+                   off ? 4 : 0, strerror(errno));
+    }
 
     /* con el backend por pwrite no hay mapeo que rehacer: solo se vuelca el
      * contenido completo para que el panel muestre la imagen correcta. */
