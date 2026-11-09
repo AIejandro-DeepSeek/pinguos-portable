@@ -1,0 +1,225 @@
+=============================================================================
+ PINGUOS PORTABLE - MEMORIA PERMANENTE DEL PROYECTO (v1.0)
+=============================================================================
+Este archivo contiene TODO lo que NO debe olvidarse cuando el contexto
+se compacte. LEER AL INICIO DE CADA SESIÓN.
+=============================================================================
+
+
+1. HARDWARE OBJETIVO
+=============================================================================
+- Placa: Radxa ROCK 3C (NO Radxa Zero, NO ROCK 3A, NO ROCK 3B)
+- CPU: Rockchip RK3566 (4x Cortex-A55 @ 1.8GHz)
+- GPU: Mali-G52 EE (NO hay driver GPU para LVGL; NO usar LV_USE_GPU_*)
+- RAM: 2GB LPDDR4
+- Display: 800x480 pixeles, LV_COLOR_DEPTH=16 (RGB565)
+- Touch: Goodix GT911 por I2C
+- Red: WiFi RTL8821CE + Ethernet + Tailscale (100.118.162.47)
+- Almacenamiento: NVMe M.2 por PCIe (con fix aplicado)
+
+
+2. ARQUITECTURA DEL SOFTWARE
+=============================================================================
+PinguOS corre como proceso de usuario sobre Linux Debian/ARM64.
+NO es un kernel real, es un "kernel lógico" o "init" del sistema.
+
+System/
+  Kernel/            -> Kernel lógico
+    include/         -> pinguos.h, po_resmon.h
+    src/
+      kernel/        -> kernel.c (main loop, watchdog)
+      core/          -> cpu.c (frecuencias), resmon.c (RAM/CPU/monitor)
+      display/       -> display.c (fbdev/DRM para LVGL)
+  OS/
+    Apps/
+      remote/        -> remote.c/.h (escritorio remoto)
+      term/          -> term.c (terminal)
+    Gui/
+      home/          -> home.c/.h (pantalla de inicio)
+      statusbar/     -> statusbar.c/.h (barra: batería, WiFi, hora)
+      lockscreen/    -> lockscreen.h
+      po_app_trans.c/.h -> Transiciones animadas
+    UI/
+      lv_conf.h      -> LVGL v8.3.11 config
+      lvgl/          -> LVGL (submódulo git, NO MODIFICAR)
+      po_guard.c/.h  -> Guardián de apps
+      po_input.c/.h  -> Input táctil
+      po_sleep.c/.h  -> Suspensión
+      ui_splash.c    -> Splash
+  tools/
+    remote/
+      pinguos_remote_host.py -> Servidor remoto (corre en Windows)
+      LEEME.txt
+    png2c/            -> PNG a C arrays
+3. TECNOLOGÍAS Y VERSIONES CLAVE
+=============================================================================
+- LVGL v8.3.11 (NO v9, NO v7)
+- Compilador: aarch64-linux-gnu-gcc (Makefile en Kernel/)
+- Decodificador JPEG: tjpgd (incluido en LVGL)
+- NO hay GPU acceleration (Mali-G52 sin soporte ARM2D/DMA2D/VG-Lite)
+- Toolkit gráfico: exclusivamente LVGL (NO Qt, NO GTK, NO SDL)
+- LV_COLOR_DEPTH=16, LV_COLOR_SCREEN_TRANSP=0
+- LV_DRAW_COMPLEX=1 (sombras, gradientes, bordes redondeados, máscaras)
+- LV_MEM_SIZE=512KB, LV_MEMCPY_MEMSET_STD=1
+- LV_DISP_DEF_REFR_PERIOD=16ms, LV_INDEV_DEF_READ_PERIOD=30ms
+- Display: 800x480 RGB565. Cada frame = 800*480*2 = 768,000 bytes.
+- Remote usa doble buffer (2x768KB) + buffer LVGL = ~2.3MB video.
+
+
+4. ESTILO DE UI ACTUAL
+=============================================================================
+OSCURO (dark theme):
+  #000000  - Fondo de pantalla
+  #10161C  - Barra de info, contenedores
+  #1A1A2E  - Alternativa oscura
+  #0A1A24  - Fondo de apps (remote)
+  #C0392B  - Botón de salir/emergencia
+  #FFFFFF  - Texto
+5. APPS Y SU ESTADO
+=============================================================================
+a) Escritorio remoto (remote.c/.h):
+   - Cliente TCP, recibe JPEG del PC, muestra a pantalla completa
+   - Envía táctil como ratón, gamepad Xbox por evdev, teclado en pantalla
+   - Protocolo: cabecera 4 bytes (longitud uint32 big-endian) + JPEG
+   - Mensajes: struct rm_msg_t { uint8 type; int16 x; int16 y; uint8 a }
+   - Tipos: TOUCH_DOWN=1, TOUCH_UP=2, TOUCH_MOVE=3, KEY=4,
+            PAD_AXIS=9, PAD_BTN=8, ADAPTIVE=10
+   - Adaptación automática calidad/FPS según velocidad de red
+   - Overlay "Red lenta" si >3s sin frame
+   - Puerto 5901, host IP configurable (remote.conf o compilado)
+
+b) Terminal (term.c): display simple sin PTY
+
+c) Home (home.c): iconos en grilla, barra de estado, animaciones
+
+
+6. FUNCIONALIDADES DEL KERNEL
+=============================================================================
+- Inicialización LVGL + display (fbdev/DRM)
+- Loop principal con watchdog (detecta cuelgues)
+- Prioridades: kernel ALTA, UI MEDIA, Apps BAJA
+- Monitor recursos: RAM libre, CPU%, temperatura (po_resmon)
+- Control térmico: reduce CPU si temperatura > umbral
+- Modos degradación: cierra apps si poca RAM
+- Registro errores códigos 4 bytes en NVS
+- Drivers hot-plug
+- Suspensión/reanudación (po_sleep)
+7. DECISIONES TÉCNICAS CRÍTICAS
+=============================================================================
+a) NO usar GPU acceleration - ROCK 3C no tiene soporte para LVGL
+b) LV_MEMCPY_MEMSET_STD=1 - glibc NEON más rápido que LVGL nativo
+c) Host remoto (pinguos_remote_host.py) corre en Windows, usa mss
+   (MSS.Windows) para capturar pantalla y OpenCV para JPEG
+d) Tailscale en Radxa (100.118.162.47) para acceso fuera de casa
+e) IP LAN Radxa: 192.168.1.149, Puerto remote: 5901
+
+
+8. COMANDOS ÚTILES
+=============================================================================
+- Compilar: cd ~/PinguOS/System && bash ~/build.sh
+- Subir remote.c: scp remote.c radxa@192.168.1.149:~/PinguOS/System/OS/Apps/remote/
+- Subir binario: scp pinguos-kernel radxa@192.168.1.149:/opt/pinguos/bin/
+- Ejecutar: /opt/pinguos/bin/pinguos-kernel
+- Logs: journalctl -u pinguos -f
+- Git add/commit/push desde PinguOS_desde_radxa/System
+
+
+9. COSAS PENDIENTES
+=============================================================================
+- [ ] Estetizar la UI (ver ranking abajo)
+- [ ] Mejorar teclado en pantalla del remote
+- [ ] App música / botón encendido
+- [ ] Notificaciones push
+- [ ] Sincronización contactos
+- [ ] Más juegos
+- [ ] Hibernación profunda
+- [ ] Reconocimiento facial desbloqueo
+=============================================================================
+ ANEXO: RANKING DE ESTILOS UI (9-NOV-2026)
+=============================================================================
+Contexto: LVGL v8.3.11, ROCK 3C sin GPU, renderizado CPU, RGB565.
+LV_DRAW_COMPLEX=1. NO hay shaders, blur, post-processing nativo.
+
+#1 - DIFUMINADO (fondo visible parcialmente)
+  Dificultad: FÁCIL (3/10)
+  CÓMO: Fondo PNG 800x480 + contenedores con bg_opa=50-70%.
+  Ej: lv_obj_set_style_bg_opa(obj, LV_OPA_50, 0);
+  El "difuminado" se logra viendo el fondo a través del widget.
+  Sin blur real, los contornos se ven nítidos.
+  Ventajas: Fácil, rápido, sin cambios en lv_conf.h, 1-2 días.
+  Veredicto: HACER AHORA. Mejor ratio esfuerzo/resultado.
+
+#2 - ACRÍLICO (muy difuminado, tipo Windows Fluent)
+  Dificultad: MEDIA (6/10)
+  CÓMO: Base #1 + capa sólida semitransparente entre fondo y widgets
+  (bg_color=#10161C con opa 60%) para simular blur.
+  Blur real: draw_ctx custom con blur CPU (lento en ARM) o LVGL v9+ThorVG.
+  Ventajas: Premium (Windows 11 / macOS).
+  Desventajas: Falso blur, o blur real lento.
+  Veredicto: POSPONER. Hacer #1 ahora.
+
+#3 - LIQUID GLASS (refracciones, distorsiones ópticas)
+  Dificultad: MUY DIFÍCIL / INVIABLE (9/10)
+  REAL: OpenGL ES 2.0+ con shaders (displacement, refraction).
+  LVGL no lo soporta. Requiere renderizador LVGL+EGL/GLES custom.
+  SIMULACIÓN: PNG "glass" pre-renderizado + bordes blancos semitransparentes
+  + sombra interior. Estático, sin refracción real.
+  Ventajas: Espectacular, diferenciador.
+  Desventajas: Inviable con tecnología actual.
+  Veredicto: NO HACER AHORA. Solo si migra a LVGL v9+ThorVG o GLES.
+- RAMA ACTIVA ACTUALMENTE: feature/lvgl-v9 (creada el 9-nov-2026)
+- URL: https://github.com/holasoyalecito-cyber/pinguos-portable/tree/feature/lvgl-v9
+10. FLUJO DE TRABAJO CON GIT (IMPORTANTE)
+=============================================================================
+- CUALQUIER cambio grande se hace en una RAMA separada
+- Flujo:
+  1. git checkout -b feature/nombre-corto
+  2. Hacer cambios, compilar, probar en ROCK 3C
+  3. Si funciona: git checkout master && git merge feature/nombre-corto
+  4. git push github master (y la rama si se quiere conservar)
+  5. Si algo sale mal: git checkout master y se descarta la rama
+- Backup: siempre hacer git push antes de cambios grandes
+- Commits frecuentes y descriptivos (no "cambios" sino "migra a LVGL v9")
+
+
+11. PLAN DE MIGRACIÓN A LVGL v9 + RGA BLUR
+=============================================================================
+Objetivo: Migrar de LVGL v8.3.11 a v9.x para tener blur nativo y
+acelerarlo por RGA del RK3566.
+
+FASE 1 - Migrar a LVGL v9 + blur por CPU (2-3 días):
+  1. git checkout -b feature/lvgl-v9
+  2. Reemplazar submódulo lvgl v8.3.11 por v9.2.2
+  3. Adaptar ui_splash.c (driver display cambió en v9)
+  4. Adaptar po_input.c (API indev cambió)
+  5. Adaptar remote.c (API canvas cambió)
+  6. Compilar y probar en ROCK 3C
+  7. Probar lv_draw_blur() con blur_radius pequeño (3-5px)
+  8. Si funciona: merge a master y push
+
+FASE 2 - Integrar RGA para blur acelerado (1-2 días):
+  1. Verificar que /dev/rga existe en el ROCK 3C
+  2. Instalar librga-dev en el Radxa
+  3. Escribir draw_buf handler custom que use RGA para blur
+  4. Integrar con lv_draw_blur() de LVGL v9
+  5. Probar rendimiento (objetivo: <5ms por blur)
+  6. Merge a master
+
+RIESGOS:
+- LVGL v9 rompe APIs: lv_canvas_set_buffer, lv_disp_drv_t, lv_indev_drv_t
+- El blur por CPU puede ser lento (>20ms en 800x480)
+- RGA puede no estar disponible en el kernel del ROCK 3C
+- Solución: si RGA no funciona, quedarse con blur CPU pequeño o semitransparente
+=============================================================================
+
+RESUMEN:
+  AHORA -> Difuminado (#1). Fondo + contenedores opacos 50-70%.
+  PRÓXIMO -> Acrílico (#2). Misma base + capa intermedia.
+  FUTURO -> Liquid Glass (#3). Solo con OpenGL o LVGL v9.
+=============================================================================
+- Guardián apps (po_guard): evita bloqueos
+  #FF6666  - Aviso de red lenta
+- Sin sombras complejas, sin gradientes, sin imágenes de fondo
+- Bordes redondeados (radius 14)
+- Barra de estado semitransparente (batería, WiFi, hora)
+- Transiciones con animación de fundido (po_app_trans)
