@@ -54,6 +54,7 @@
 #define RM_MSG_CLICK 7   /* clic sin mover el cursor (a = 1 izq, 2 der)*/
 #define RM_MSG_PAD_AXIS 8  /* gamepad: x = eje, y = valor               */
 #define RM_MSG_PAD_BTN  9  /* gamepad: x = boton, a = 1 pulsar / 0 soltar*/
+#define RM_MSG_ADAPTIVE 10 /* Radxa -> PC: [x quality][y fps]            */
 
 /* Ejes y botones que se reenvian al PC como mando Xbox. */
 #define RM_AXIS_LX 0
@@ -91,6 +92,7 @@ static lv_timer_t *s_paint_tmr = NULL;
 static lv_obj_t *s_status = NULL;
 static lv_obj_t *s_spinner = NULL;
 static lv_obj_t *s_kb = NULL;
+static lv_obj_t *s_stall = NULL;     /* "Red lenta" overlay cuando se corta */
 
 static lv_color_t s_fb[2][RM_W * RM_H];
 static volatile int  s_fb_rd = 0;
@@ -98,6 +100,13 @@ static volatile int  s_fb_ready = -1;
 static volatile bool s_running = false;
 static volatile bool s_connected = false;
 static volatile bool s_pad_ok = false;
+
+static volatile uint32_t s_last_frame_tick = 0;  /* lv_tick() de la ultima llegada */
+static volatile int      s_effective_fps = 0;     /* FPS real medido                */
+static int               s_send_quality = 55;     /* calidad JPEG que pedimos       */
+static int               s_send_fps = 15;         /* FPS que pedimos                */
+static int               s_frame_cnt = 0;         /* frames en ventana de 2 s       */
+static uint32_t          s_window_start = 0;      /* inicio de la ventana           */
 
 static int   s_sock = -1;
 static pthread_t s_net_th;
@@ -139,6 +148,24 @@ static void rm_send(uint8_t type, int16_t x, int16_t y, uint8_t a)
         return;
 
     rm_msg_t m = { type, x, y, a };
+
+    pthread_mutex_lock(&s_tx_lock);
+    ssize_t rc = send(s_sock, &m, sizeof(m), MSG_NOSIGNAL);
+    (void)rc;
+    pthread_mutex_unlock(&s_tx_lock);
+}
+
+/* Envia un mensaje RM_MSG_ADAPTIVE al host para que ajuste calidad/FPS. */
+static void rm_send_adaptive(void)
+{
+    if (s_sock < 0)
+        return;
+
+    rm_msg_t m;
+    m.type = RM_MSG_ADAPTIVE;
+    m.x = (int16_t)s_send_quality;
+    m.y = (int16_t)s_send_fps;
+    m.a = 0;
 
     pthread_mutex_lock(&s_tx_lock);
     ssize_t rc = send(s_sock, &m, sizeof(m), MSG_NOSIGNAL);
@@ -295,6 +322,9 @@ static void *rm_net_thread(void *arg)
                 continue;
             }
             s_connected = true;
+            s_last_frame_tick = lv_tick_get();
+            s_window_start = 0;
+            s_frame_cnt = 0;
             continue;
         }
 
@@ -329,6 +359,52 @@ static void *rm_net_thread(void *arg)
         if (!s_running)
             break;
 
+        /* --- Control adaptativo: contar frames y medir FPS efectivo --- */
+        const uint32_t now = lv_tick_get();
+        s_last_frame_tick = now;
+        if (s_window_start == 0)
+            s_window_start = now;
+        s_frame_cnt++;
+
+        if (now - s_window_start >= 2000) {
+            const int fps = (s_frame_cnt * 1000) / (int)(now - s_window_start);
+            s_effective_fps = fps;
+            s_window_start = now;
+            s_frame_cnt = 0;
+
+            /* Logica adaptativa: si FPS real < 70% del pedido, bajar;
+             * si sobra ancho de banda (> 120%), subir gradualmente. */
+            int new_quality = s_send_quality;
+            int new_fps = s_send_fps;
+
+            if (fps < s_send_fps * 7 / 10) {
+                /* Red lenta: bajar calidad primero, luego FPS */
+                if (s_send_quality > 15) {
+                    new_quality = s_send_quality - 10;
+                    if (new_quality < 10) new_quality = 10;
+                } else if (s_send_fps > 5) {
+                    new_fps = s_send_fps - 2;
+                    if (new_fps < 3) new_fps = 3;
+                }
+            } else if (fps >= s_send_fps && s_send_quality < 80) {
+                /* Red buena: subir calidad */
+                if (s_send_fps < 25) {
+                    new_fps = s_send_fps + 2;
+                    if (new_fps > 25) new_fps = 25;
+                } else {
+                    new_quality = s_send_quality + 5;
+                    if (new_quality > 80) new_quality = 80;
+                }
+            }
+
+            if (new_quality != s_send_quality || new_fps != s_send_fps) {
+                s_send_quality = new_quality;
+                s_send_fps = new_fps;
+                rm_send_adaptive();
+            }
+        }
+
+        /* --- Esperar a que el paint termino de usar el frame anterior --- */
         int guard = 0;
         while (s_fb_ready >= 0 && s_running && guard++ < 300)
             usleep(2 * 1000);
@@ -748,6 +824,18 @@ static void rm_paint_timer(lv_timer_t *t)
     if (!s_canvas)
         return;
 
+    /* --- Detectar frames congelados (red lenta) --- */
+    const uint32_t now = lv_tick_get();
+    const uint32_t stall_ms = now - s_last_frame_tick;
+    const bool stalled = s_connected && stall_ms > 3000;
+
+    if (s_stall) {
+        if (stalled)
+            lv_obj_clear_flag(s_stall, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(s_stall, LV_OBJ_FLAG_HIDDEN);
+    }
+
     if (s_fb_ready >= 0) {
         const int idx = s_fb_ready;
         s_fb_ready = -1;
@@ -759,11 +847,14 @@ static void rm_paint_timer(lv_timer_t *t)
     }
 
     if (s_status) {
-        if (s_connected)
-            lv_label_set_text_fmt(s_status, "%s%s", s_host,
-                                  s_pad_ok ? "  ·  gamepad" : "");
-        else
+        if (s_connected) {
+            int eff = s_effective_fps;
+            if (eff == 0) eff = s_send_fps;
+            lv_label_set_text_fmt(s_status, "%s  ·  %dfps  Q%d",
+                                  s_host, eff, s_send_quality);
+        } else {
             lv_label_set_text_fmt(s_status, "Conectando a %s...", s_host);
+        }
     }
 
     if (s_spinner) {
@@ -771,6 +862,16 @@ static void rm_paint_timer(lv_timer_t *t)
             lv_obj_add_flag(s_spinner, LV_OBJ_FLAG_HIDDEN);
         else
             lv_obj_clear_flag(s_spinner, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* Ajustar periodo del timer: si la red va lenta, pintamos menos veces. */
+    const int eff = s_effective_fps;
+    if (eff > 0 && eff < 25) {
+        const uint32_t period = 1000 / (uint32_t)eff;
+        if (period > 0 && period != lv_timer_get_period(t))
+            lv_timer_set_period(t, period);
+    } else if (lv_timer_get_period(t) != 16) {
+        lv_timer_set_period(t, 16);     /* maximo 60 FPS */
     }
 }
 
@@ -871,6 +972,14 @@ void po_remote_show(void)
     lv_obj_add_event_cb(s_kb, rm_kb_key, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
 
+    /* Overlay "Red lenta" (oculto por defecto) */
+    s_stall = lv_label_create(s_scr);
+    lv_label_set_text(s_stall, "Red lenta");
+    lv_obj_set_style_text_color(s_stall, lv_color_hex(0xFF6666), 0);
+    lv_obj_set_style_text_font(s_stall, &lv_font_montserrat_28, 0);
+    lv_obj_align(s_stall, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(s_stall, LV_OBJ_FLAG_HIDDEN);
+
     s_paint_tmr = lv_timer_create(rm_paint_timer, 16, NULL);
 
     s_running = true;
@@ -917,6 +1026,7 @@ static void remote_teardown_and_home(void)
     s_status = NULL;
     s_spinner = NULL;
     s_kb = NULL;
+    s_stall = NULL;
     s_connected = false;
     s_fb_ready = -1;
     s_fb_rd = 0;
